@@ -1,0 +1,60 @@
+name: Tester
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  cargo-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust-bygge
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Ninja
+        run: choco install ninja
+
+      # Samma DLL och kontrollsummor som i build-windows.yml. Behövs eftersom pianissimo.rs
+      # bäddar in den med include_bytes! när featuren embedded-ort är på, och utan embedded-ort
+      # krockar ort:s /MD-bibliotek med appens statiska CRT.
+      - name: Hämta onnxruntime.dll
+        shell: pwsh
+        run: |
+          $ver = "1.24.2"
+          $pkgSha = "782564d3d68e87269ea1812cc94710ad06fe014faf093f01a6f89d0bd58719d3"
+          $dllSha = "114947d633e6844ce3c4b51ef6678f776628571d08a5763859c61642c8dcca9c"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ver/microsoft.ml.onnxruntime.$ver.nupkg" -OutFile ort.zip -MaximumRetryCount 5 -RetryIntervalSec 10
+          if ((Get-FileHash ort.zip -Algorithm SHA256).Hash.ToLower() -ne $pkgSha) { throw "Fel kontrollsumma för onnxruntime-paketet" }
+          Expand-Archive ort.zip -DestinationPath ort-extract
+          New-Item -ItemType Directory -Force src-tauri/embedded | Out-Null
+          Copy-Item "ort-extract/runtimes/win-x64/native/onnxruntime.dll" src-tauri/embedded/onnxruntime.dll
+          if ((Get-FileHash src-tauri/embedded/onnxruntime.dll -Algorithm SHA256).Hash.ToLower() -ne $dllSha) { throw "Fel kontrollsumma för onnxruntime.dll" }
+
+      # Enhetstester utan Vulkan (whisper.cpp byggs för CPU). Tester märkta #[ignore] kräver
+      # riktiga modeller och ljudfiler och körs inte här.
+      - name: cargo test
+        working-directory: src-tauri
+        env:
+          CMAKE_GENERATOR: Ninja
+          CFLAGS: /MT
+          CXXFLAGS: /MT
+          CMAKE_POLICY_DEFAULT_CMP0091: NEW
+          CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+          GGML_NATIVE: 'OFF'
+          GGML_AVX: 'ON'
+          GGML_AVX2: 'ON'
+          GGML_FMA: 'ON'
+          GGML_F16C: 'ON'
+          GGML_AVX512: 'OFF'
+        run: cargo test --lib --no-default-features --features embedded-ort
