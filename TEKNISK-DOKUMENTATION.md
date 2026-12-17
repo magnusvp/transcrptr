@@ -381,6 +381,17 @@ npm run build:css      :: OBLIGATORISKT — app.css versionshanteras inte
 npm run tauri build -- --features embedded-ort
 ```
 
+**Köra enhetstesterna** (kräver inte Vulkan SDK; `onnxruntime.dll` måste finnas i `src-tauri\embedded\`):
+
+```bat
+cd src-tauri
+cargo test --lib --no-default-features --features embedded-ort
+```
+
+`--no-default-features` stänger av featuren `vulkan`, så whisper.cpp byggs för enbart CPU. Samma
+kommando körs i CI (`.github/workflows/test.yml`) vid varje pull request. Tester märkta `#[ignore]`
+kräver riktiga modeller och ljudfiler; se kommentarerna i respektive test för hur de körs.
+
 > **Vanligaste misstaget:** hoppa över `npm run build:css`. Programmet startar då helt utan
 > formatering, eftersom den genererade CSS-filen avsiktligt inte ligger i versionshanteringen.
 
