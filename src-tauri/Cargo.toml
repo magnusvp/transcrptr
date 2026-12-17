@@ -19,6 +19,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # Windows: ladda onnxruntime.dll vid körning (inbäddad i exe:n) i stället för att länka
 # ort:s färdiga /MD-bibliotek, som krockar med appens statiska CRT (/MT).
 embedded-ort = ["ort/load-dynamic"]
+# GPU-acceleration för Whisper på Windows (whisper.cpp + Vulkan). På som standard, så release-
+# bygget är oförändrat. `cargo test --no-default-features` bygger whisper.cpp för enbart CPU och
+# kräver då inte Vulkan SDK. Gäller Windows; på macOS används Metal (se nedan) och den här
+# featuren ska stängas av (`--no-default-features`), eftersom den annars slår på Vulkan även där.
+default = ["vulkan"]
+vulkan = ["whisper-rs/vulkan"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -54,7 +60,7 @@ cpal = "0.15.3"
 whisper-rs = { version = "0.16", features = ["metal"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-whisper-rs = { version = "0.16", features = ["vulkan"] }
+whisper-rs = { version = "0.16" }  # Vulkan styrs av featuren `vulkan` ovan
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",
