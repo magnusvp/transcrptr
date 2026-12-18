@@ -18,6 +18,16 @@ Install "Kitware.CMake"
 Install "Ninja-build.Ninja"
 Install "OpenJS.NodeJS.LTS"
 Install "Rustlang.Rustup"
+# libclang behövs av bindgen (whisper-rs-sys genererar Rust-bindningar till whisper.cpp vid bygget).
+Install "LLVM.LLVM"
+$llvmBin = "C:\Program Files\LLVM\bin"
+if (Test-Path "$llvmBin\libclang.dll") {
+    [Environment]::SetEnvironmentVariable("LIBCLANG_PATH", $llvmBin, "User")
+    $env:LIBCLANG_PATH = $llvmBin
+    Write-Host "LIBCLANG_PATH = $llvmBin"
+} else {
+    Write-Warning "Hittade inte libclang.dll i $llvmBin. Sätt LIBCLANG_PATH till mappen där den finns."
+}
 if (-not $SkipVulkan) {
     # Release-bygget använder 1.4.309.0; winget installerar senaste. Byt till exakt version vid behov:
     #   winget install --id KhronosGroup.VulkanSDK --version 1.4.309.0
