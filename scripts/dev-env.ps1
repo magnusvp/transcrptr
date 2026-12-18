@@ -27,7 +27,18 @@ if ($inc) { $clangArgs += "-I`"$inc`"" }
 $clangArgs += $sysDirs | ForEach-Object { "-isystem`"$_`"" }
 $env:BINDGEN_EXTRA_CLANG_ARGS = $clangArgs -join ' '
 
+# Samma CRT-inställningar som CI (build-windows.yml): appen länkar C-runtime statiskt (+crt-static,
+# se src-tauri/.cargo/config.toml), så whisper.cpp måste också byggas med /MT. Annars blir det
+# länkfel med __imp_-symboler (fgetc, fwrite, getenv ...). whisper-rs-sys skickar CMAKE_*-variabler
+# vidare till CMake.
+$env:CMAKE_GENERATOR = "Ninja"
+$env:CFLAGS = "/MT"
+$env:CXXFLAGS = "/MT"
+$env:CMAKE_POLICY_DEFAULT_CMP0091 = "NEW"
+$env:CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
+
 Write-Host "Byggmiljö klar:" -ForegroundColor Green
 Write-Host "  INCLUDE                  = $(if ($env:INCLUDE) { 'satt' } else { 'SAKNAS' })"
 Write-Host "  LIBCLANG_PATH            = $env:LIBCLANG_PATH"
 Write-Host "  BINDGEN_EXTRA_CLANG_ARGS = $($clangArgs.Count) kataloger ($($sysDirs.Count) från INCLUDE)"
+Write-Host "  CRT                      = statisk (/MT), CMake-generator Ninja"
