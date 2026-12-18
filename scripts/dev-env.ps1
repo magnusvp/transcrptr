@@ -18,9 +18,16 @@ if (-not $env:INCLUDE) { Write-Warning "INCLUDE är fortfarande tomt - MSVC-head
 $llvm = "C:\Program Files\LLVM"
 if (-not $env:LIBCLANG_PATH -and (Test-Path "$llvm\bin\libclang.dll")) { $env:LIBCLANG_PATH = "$llvm\bin" }
 $inc = (Get-ChildItem "$llvm\lib\clang\*\include" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-if ($inc) { $env:BINDGEN_EXTRA_CLANG_ARGS = "-I`"$inc`"" } else { Write-Warning "Hittade inte clangs headers under $llvm\lib\clang." }
+if (-not $inc) { Write-Warning "Hittade inte clangs headers under $llvm\lib\clang." }
+# libclang plockar inte alltid upp INCLUDE själv, så skicka med katalogerna explicit.
+# Avslutande \ tas bort, annars tolkas \" som ett escapat citattecken när bindgen delar strängen.
+$sysDirs = @($env:INCLUDE -split ';' | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { $_.TrimEnd('\') })
+$clangArgs = @()
+if ($inc) { $clangArgs += "-I`"$inc`"" }
+$clangArgs += $sysDirs | ForEach-Object { "-isystem`"$_`"" }
+$env:BINDGEN_EXTRA_CLANG_ARGS = $clangArgs -join ' '
 
 Write-Host "Byggmiljö klar:" -ForegroundColor Green
 Write-Host "  INCLUDE                  = $(if ($env:INCLUDE) { 'satt' } else { 'SAKNAS' })"
 Write-Host "  LIBCLANG_PATH            = $env:LIBCLANG_PATH"
-Write-Host "  BINDGEN_EXTRA_CLANG_ARGS = $env:BINDGEN_EXTRA_CLANG_ARGS"
+Write-Host "  BINDGEN_EXTRA_CLANG_ARGS = $($clangArgs.Count) kataloger ($($sysDirs.Count) från INCLUDE)"
