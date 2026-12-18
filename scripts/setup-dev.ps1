@@ -42,5 +42,6 @@ try {
 
 Write-Host "`nKlart. Öppna en NY terminal (så PATH uppdateras) och kör:" -ForegroundColor Green
 Write-Host "  rustup target add x86_64-pc-windows-msvc"
+Write-Host "  . .\scripts\dev-env.ps1      # i varje ny terminal (punkt + mellanslag först)"
 Write-Host "  .\scripts\fetch-onnxruntime.ps1"
 Write-Host "  cd src-tauri; cargo test --lib --no-default-features --features embedded-ort"
