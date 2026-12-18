@@ -176,6 +176,8 @@ pub struct AudioRecorder {
     pub recording_path: Arc<Mutex<Option<PathBuf>>>,
     /// Aktiv session-mapp under pågående inspelning
     session_dir: Arc<Mutex<Option<PathBuf>>>,
+    /// Väggklocka vid start, för att jämföra spårlängder mot verklig inspelningstid i loggen.
+    started_at: Option<std::time::Instant>,
 
     /// Mic kvar i RAM (Mac/cpal-flödet — oförändrat från tidigare)
     #[cfg(not(target_os = "windows"))]
@@ -211,6 +213,7 @@ impl AudioRecorder {
             loopback_active: false,
             recording_path: Arc::new(Mutex::new(None)),
             session_dir: Arc::new(Mutex::new(None)),
+            started_at: None,
             #[cfg(not(target_os = "windows"))]
             mic_samples: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "windows")]
@@ -254,6 +257,7 @@ impl AudioRecorder {
         *self.session_dir.lock().unwrap() = Some(session.clone());
         *self.recording_path.lock().unwrap() = None;
         self.loopback_active = false;
+        self.started_at = Some(std::time::Instant::now());
 
         // Nollställ mic-buffert + loopback-writers
         #[cfg(not(target_os = "windows"))]
@@ -489,6 +493,9 @@ impl AudioRecorder {
             .clone()
             .ok_or_else(|| "Ingen aktiv inspelningssession".to_string())?;
         let recording_path = session.join("recording.wav");
+        if let Some(t0) = self.started_at.take() {
+            crate::log_line(&format!("stop_recording: väggklocka {:.1}s", t0.elapsed().as_secs_f64()));
+        }
         crate::log_line("stop_recording: fas 4 — mixar till recording.wav");
 
         // 5. Mixa allt till recording.wav
@@ -551,7 +558,9 @@ fn mix_to_wav_streaming(
 
     // Snabbväg: om endast EN ljudkälla på disk innehåller ljud (t.ex. bara mic.wav),
     // döp om filen direkt till recording.wav i stället för att läsa och skriva om hela filen.
-    if active == 1 && mic_mem_len == 0 {
+    let keep = keep_raw_tracks();
+    log_track_lengths(mic_len, lb_len, comms_len);
+    if active == 1 && mic_mem_len == 0 && !keep {
         let single_src = if mic_disk_len > 0 {
             mic_path
         } else if lb_len > 0 {
@@ -627,18 +636,52 @@ fn mix_to_wav_streaming(
         total_len as f32 / 16000.0,
     );
 
-    // Rensa råfiler — recording.wav är nu komplett.
-    if let Some(p) = mic_path {
-        if p.exists() { let _ = std::fs::remove_file(p); }
-    }
-    if let Some(p) = lb_path {
-        if p.exists() { let _ = std::fs::remove_file(p); }
-    }
-    if let Some(p) = comms_path {
-        if p.exists() { let _ = std::fs::remove_file(p); }
+    // Rensa råfiler — recording.wav är nu komplett. Med TRANSKRIBERA_KEEP_TRACKS=1 flyttas de
+    // i stället till undermappen `spar/` (felsökning av synk mellan mic och systemljud).
+    let raw: Vec<&Path> = [mic_path, lb_path, comms_path].into_iter().flatten().collect();
+    if keep {
+        match move_raw_tracks(&raw, out_path) {
+            Ok(dir) => crate::log_line(&format!("råspår sparade i {}", dir.display())),
+            Err(e) => crate::log_line(&format!("kunde inte spara råspår: {e}")),
+        }
+    } else {
+        for p in raw {
+            if p.exists() { let _ = std::fs::remove_file(p); }
+        }
     }
 
     Ok(())
+}
+
+/// Felsökningsläge: behåll råspåren efter mixning. Styrs av miljövariabeln
+/// `TRANSKRIBERA_KEEP_TRACKS=1` (ingen inställning i gränssnittet än).
+fn keep_raw_tracks() -> bool {
+    std::env::var("TRANSKRIBERA_KEEP_TRACKS").map(|v| v == "1").unwrap_or(false)
+}
+
+/// Skriver spårens längd till loggfilen (inte bara stderr, som inte syns i release-bygget).
+fn log_track_lengths(mic: usize, lb: usize, comms: usize) {
+    crate::log_line(&format!(
+        "mix: spårlängder mic={:.2}s lb_console={:.2}s lb_comms={:.2}s",
+        mic as f64 / 16000.0,
+        lb as f64 / 16000.0,
+        comms as f64 / 16000.0,
+    ));
+}
+
+/// Flyttar råspåren till `<sessionsmapp>/spar/`. En undermapp i stället för sessionsmappen,
+/// eftersom `session::plan_session` tolkar råspår bredvid recording.wav som en avbruten
+/// inspelning och då mixar om.
+fn move_raw_tracks(raw: &[&Path], out_path: &Path) -> Result<PathBuf, String> {
+    let session = out_path.parent().ok_or("recording.wav saknar föräldramapp")?;
+    let dir = session.join("spar");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for p in raw {
+        if !p.exists() || *p == out_path { continue; }
+        let name = p.file_name().ok_or("råspår saknar filnamn")?;
+        std::fs::rename(p, dir.join(name)).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(dir)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -726,4 +769,31 @@ pub fn mix_session_to_wav(
     out_path: &Path,
 ) -> Result<(), String> {
     mix_to_wav_streaming(&[], mic_path, lb_path, comms_path, out_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("transkribera-audio-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn rasparer_flyttas_till_undermapp() {
+        let d = tmp("flytt");
+        let mic = d.join("mic.wav");
+        let lb = d.join("lb_console.wav");
+        let out = d.join("recording.wav");
+        for f in [&mic, &lb, &out] { std::fs::write(f, b"x").unwrap(); }
+        let dir = move_raw_tracks(&[mic.as_path(), lb.as_path(), d.join("lb_comms.wav").as_path()], &out).unwrap();
+        assert_eq!(dir, d.join("spar"));
+        assert!(!mic.exists() && !lb.exists(), "råspåren ska inte ligga kvar bredvid recording.wav");
+        assert!(dir.join("mic.wav").exists() && dir.join("lb_console.wav").exists());
+        assert!(out.exists(), "recording.wav ska inte röras");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
