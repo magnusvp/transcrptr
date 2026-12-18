@@ -368,8 +368,9 @@ som skriver den direkt till `mic.wav`.
 ### Bygga själv
 
 Förutsättningar: Node.js 20+, Rust 1.89 eller senare (target `x86_64-pc-windows-msvc`), Visual
-Studio Build Tools med C++, CMake, Ninja, Vulkan SDK 1.4.309.0, samt långa sökvägar aktiverat i
-registret.
+Studio Build Tools med C++, CMake, Ninja, LLVM (libclang för bindgen; sätt `LIBCLANG_PATH` till
+`C:\Program Files\LLVM\bin`), Vulkan SDK 1.4.309.0, samt långa sökvägar aktiverat i registret.
+`scripts\setup-dev.ps1` installerar allt med winget.
 
 För att Pianissimo ska fungera i bygget behövs Microsofts `onnxruntime.dll` (1.24.2) i
 `src-tauri\embedded\`. Release-bygget hämtar den och kontrollerar SHA-256 (se
