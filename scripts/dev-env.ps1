@@ -37,8 +37,13 @@ $env:CXXFLAGS = "/MT"
 $env:CMAKE_POLICY_DEFAULT_CMP0091 = "NEW"
 $env:CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
 
+# Kort byggkatalog: Vulkan-bygget av whisper.cpp skapar sökvägar som annars passerar 260 tecken,
+# och cl.exe klarar inte långa sökvägar till .pdb-filer (fel C1041). CI gör samma sak (D:\t).
+if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $env:USERPROFILE "tt" }
+
 Write-Host "Byggmiljö klar:" -ForegroundColor Green
 Write-Host "  INCLUDE                  = $(if ($env:INCLUDE) { 'satt' } else { 'SAKNAS' })"
 Write-Host "  LIBCLANG_PATH            = $env:LIBCLANG_PATH"
 Write-Host "  BINDGEN_EXTRA_CLANG_ARGS = $($clangArgs.Count) kataloger ($($sysDirs.Count) från INCLUDE)"
 Write-Host "  CRT                      = statisk (/MT), CMake-generator Ninja"
+Write-Host "  CARGO_TARGET_DIR         = $env:CARGO_TARGET_DIR"
