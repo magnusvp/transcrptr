@@ -1,0 +1,36 @@
+# Installerar byggverktygen för Transkribera på Windows med winget.
+# Kör i PowerShell (vanlig användare räcker oftast; Build Tools kan be om admin via UAC).
+#   powershell -ExecutionPolicy Bypass -File scripts\setup-dev.ps1
+# Lägg till -SkipVulkan om du bara ska köra enhetstester (cargo test --no-default-features).
+param([switch]$SkipVulkan)
+$ErrorActionPreference = "Stop"
+
+function Install($id, $extra = @()) {
+    Write-Host "==> $id" -ForegroundColor Cyan
+    winget install --id $id --exact --accept-source-agreements --accept-package-agreements @extra
+    # -1978335189 = redan installerad
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) { Write-Warning "${id}: winget avslutade med $LASTEXITCODE" }
+}
+
+# MSVC-kompilator och länkare (krävs alltid: Rusts länkare på Windows + whisper.cpp är C++)
+Install "Microsoft.VisualStudio.2022.BuildTools" @("--override", "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended")
+Install "Kitware.CMake"
+Install "Ninja-build.Ninja"
+Install "OpenJS.NodeJS.LTS"
+Install "Rustlang.Rustup"
+if (-not $SkipVulkan) {
+    # Release-bygget använder 1.4.309.0; winget installerar senaste. Byt till exakt version vid behov:
+    #   winget install --id KhronosGroup.VulkanSDK --version 1.4.309.0
+    Install "KhronosGroup.VulkanSDK"
+}
+
+# Långa sökvägar (krävs av bygget). Kräver admin; hoppar över annars.
+try {
+    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -Force
+    git config --global core.longpaths true
+} catch { Write-Warning "Kunde inte slå på långa sökvägar (kör som administratör en gång)." }
+
+Write-Host "`nKlart. Öppna en NY terminal (så PATH uppdateras) och kör:" -ForegroundColor Green
+Write-Host "  rustup target add x86_64-pc-windows-msvc"
+Write-Host "  .\scripts\fetch-onnxruntime.ps1"
+Write-Host "  cd src-tauri; cargo test --lib --no-default-features --features embedded-ort"
