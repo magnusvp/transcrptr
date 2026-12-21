@@ -29,9 +29,9 @@ if (Test-Path "$llvmBin\libclang.dll") {
     Write-Warning "Hittade inte libclang.dll i $llvmBin. Sätt LIBCLANG_PATH till mappen där den finns."
 }
 if (-not $SkipVulkan) {
-    # Release-bygget använder 1.4.309.0; winget installerar senaste. Byt till exakt version vid behov:
-    #   winget install --id KhronosGroup.VulkanSDK --version 1.4.309.0
-    Install "KhronosGroup.VulkanSDK"
+    # Exakt 1.4.309.0 (samma som CI). Nyare SDK (1.4.370) gav länkfel med saknade shaders.
+    # Är en nyare version redan installerad vägrar winget nedgradera: avinstallera den först.
+    Install "KhronosGroup.VulkanSDK" @("--version", "1.4.309.0")
 }
 
 # Långa sökvägar (krävs av bygget). Kräver admin; hoppar över annars.

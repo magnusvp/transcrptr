@@ -41,6 +41,12 @@ $env:CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
 # och cl.exe klarar inte långa sökvägar till .pdb-filer (fel C1041). CI gör samma sak (D:\t).
 if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $env:USERPROFILE "tt" }
 
+# Vulkan SDK: whisper.cpp i whisper-rs-sys 0.15 fungerar med 1.4.309.0 (samma som CI). Med 1.4.370
+# saknades 32 shaders vid länkningen (set_rows_*_rte). Varna om en annan version används.
+if ($env:VULKAN_SDK -and ($env:VULKAN_SDK -notmatch '1\.4\.309\.0')) {
+    Write-Warning "VULKAN_SDK = $env:VULKAN_SDK. GPU-bygget är testat med 1.4.309.0; andra versioner kan ge länkfel."
+}
+
 Write-Host "Byggmiljö klar:" -ForegroundColor Green
 Write-Host "  INCLUDE                  = $(if ($env:INCLUDE) { 'satt' } else { 'SAKNAS' })"
 Write-Host "  LIBCLANG_PATH            = $env:LIBCLANG_PATH"
