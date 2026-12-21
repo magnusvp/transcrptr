@@ -1,7 +1,14 @@
 # Plan: noggrannare modell, bättre talaridentifiering och gallring av ljud
 
 Branch: `feature/sparnoggrannhet-och-gallring` (från `main`, v2.4.4, commit b221d79).
-Status: planering — ingen kod ändrad ännu.
+Status (2026-12-21):
+- Klart: CI-tester, lokal byggmiljö (scripts/setup-dev.ps1, scripts/dev-env.ps1), Vulkan som Cargo-feature.
+- PR0 (synkfel) avskriven: mätning gav mic 60,70 s, systemljud 60,67 s, väggklocka 61,0 s; tystnad skrivs som nollor.
+  Tidsankare flyttas till PR3. Mätkoden (TRANSKRIBERA_KEEP_TRACKS) finns på branch fix/synk-spar.
+- PR2 delvis klar (fix/gpu-auto-och-avbryt, i main): auto väljer separat grafikkort via ggml:s enhetsregister
+  (på XPS 16 var index 0 = Intel Arc), Avbryt fungerar mitt i en del (egen abort-callback; whisper-rs 0.16:s
+  set_abort_callback_safe är trasig). Kvar: lista med grafikkort i gränssnittet i stället för rått index.
+- Nästa: PR1 (modellval efter hårdvara) — list_gpu_devices() ger VRAM för förslaget.
 
 ## Mål
 
