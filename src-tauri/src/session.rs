@@ -269,16 +269,27 @@ fn is_dir_writable(dir: &std::path::Path) -> bool {
 /// Ligger exe:n på en nätverksdisk (t.ex. ett skrivbord som omdirigerats till `\\server\…`)
 /// används den lokala mappen i stället: inspelning direkt till nätverket blir långsam och kan
 /// avbrytas om anslutningen försvinner.
+///
+/// Ändrat: mappen bredvid .exe används nu bara om den redan innehåller inspelningar
+/// (bakåtkompatibilitet). Nya användare får den dedikerade, per-användare-mappen i
+/// %LOCALAPPDATA%, så att mötesinspelningar inte hamnar i t.ex. Hämtade filer.
 pub(crate) fn default_recording_dir(app_handle: &AppHandle) -> Result<PathBuf, String> {
     if let Some(exe_dir) = exe_dir() {
         let candidate = exe_dir.join("Transkribera-Inspelningar");
-        if !is_network_path(&exe_dir) && is_dir_writable(&candidate) {
+        if !is_network_path(&exe_dir) && has_sessions(&candidate) && is_dir_writable(&candidate) {
             return Ok(candidate);
         }
     }
     let base = app_handle.path().app_local_data_dir()
         .map_err(|e| format!("Kunde inte hämta app_local_data_dir: {e}"))?;
     Ok(base.join("Transkribera-Inspelningar"))
+}
+
+/// Mappen finns och innehåller minst en sessionsmapp.
+fn has_sessions(dir: &Path) -> bool {
+    fs::read_dir(dir).map(|rd| rd.flatten().any(|e| {
+        e.path().is_dir() && is_session_folder(&e.file_name().to_string_lossy())
+    })).unwrap_or(false)
 }
 
 fn exe_dir() -> Option<PathBuf> {
@@ -522,6 +533,168 @@ pub(crate) async fn delete_all_recordings(dir: String) -> Result<usize, String> 
         }
     }
     Ok(deleted)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Gallring: inspelningar som har transkriberats raderas automatiskt efter ett antal dagar.
+// Inspelningar som inte har transkriberats raderas aldrig automatiskt (de räknas och
+// visas som en påminnelse i stället). Åldern tas från mappnamnet, inte filens ändringstid.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Markörfil i sessionsmappen: skrivs efter en lyckad transkribering.
+pub(crate) const TRANSCRIBED_MARKER: &str = ".transkriberad";
+
+/// Skriver markören om `audio_path` ligger direkt i en sessionsmapp (inte för importerade filer).
+pub(crate) fn mark_transcribed(audio_path: &Path) {
+    let Some(dir) = audio_path.parent() else { return };
+    let is_session = dir.file_name().and_then(|n| n.to_str()).is_some_and(is_session_folder);
+    if is_session {
+        if let Err(e) = fs::write(dir.join(TRANSCRIBED_MARKER), b"") {
+            log_line(&format!("gallring: kunde inte markera som transkriberad: {e}"));
+        }
+    }
+}
+
+/// Startdatum ur mappnamnet (`inspelning-20261106-134318[-namn]`).
+fn session_started(name: &str) -> Option<chrono::NaiveDateTime> {
+    let (iso, _) = parse_session_name(name)?;
+    chrono::NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S").ok()
+}
+
+/// Delar upp sessionerna i (att radera, antal gamla som inte är transkriberade).
+/// `sessions` = (mappnamn, transkriberad). `days == 0` betyder att inget gallras.
+/// Mappar vars namn inte går att tolka rörs aldrig.
+fn purge_plan(sessions: &[(String, bool)], now: chrono::NaiveDateTime, days: u32) -> (Vec<String>, usize) {
+    if days == 0 {
+        return (Vec::new(), 0);
+    }
+    let limit = chrono::Duration::days(days as i64);
+    let mut delete = Vec::new();
+    let mut untranscribed_old = 0;
+    for (name, transcribed) in sessions {
+        let Some(started) = session_started(name) else { continue };
+        if now - started < limit {
+            continue;
+        }
+        if *transcribed {
+            delete.push(name.clone());
+        } else {
+            untranscribed_old += 1;
+        }
+    }
+    (delete, untranscribed_old)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PurgeSummary {
+    pub(crate) deleted: usize,
+    pub(crate) deleted_bytes: u64,
+    /// Inspelningar äldre än gränsen som inte har transkriberats (sparas).
+    pub(crate) untranscribed_old: usize,
+}
+
+/// Raderar transkriberade inspelningar äldre än `days` dagar i inspelningsmappen.
+#[tauri::command]
+pub(crate) async fn purge_recordings(
+    app_handle: AppHandle,
+    recording_dir: Option<String>,
+    days: u32,
+) -> Result<PurgeSummary, String> {
+    let base = match recording_dir.as_deref() {
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => default_recording_dir(&app_handle)?,
+    };
+    let mut summary = PurgeSummary { deleted: 0, deleted_bytes: 0, untranscribed_old: 0 };
+    let Ok(rd) = fs::read_dir(&base) else { return Ok(summary) };
+    let sessions: Vec<(String, bool)> = rd.flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| is_session_folder(n))
+        .map(|n| { let t = base.join(&n).join(TRANSCRIBED_MARKER).exists(); (n, t) })
+        .collect();
+    let (delete, untranscribed_old) = purge_plan(&sessions, chrono::Local::now().naive_local(), days);
+    summary.untranscribed_old = untranscribed_old;
+    for name in delete {
+        let target = match validate_recording_path(&base, &base.join(&name)) {
+            Ok(t) => t,
+            Err(e) => { log_line(&format!("gallring: hoppar över en mapp: {e}")); continue; }
+        };
+        let bytes = get_dir_size(&target);
+        match fs::remove_dir_all(&target) {
+            Ok(()) => { summary.deleted += 1; summary.deleted_bytes += bytes; }
+            Err(e) => log_line(&format!("gallring: kunde inte radera en inspelning: {e}")),
+        }
+    }
+    // Bara antal och storlek loggas: mappnamn kan avslöja vad mötet handlade om.
+    log_line(&format!(
+        "gallring: {} dagar, raderade {} ({} MB), {} gamla otranskriberade sparas",
+        days, summary.deleted, summary.deleted_bytes / 1_048_576, summary.untranscribed_old
+    ));
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+
+    fn at(s: &str) -> chrono::NaiveDateTime {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap()
+    }
+    fn sess(name: &str, transcribed: bool) -> (String, bool) { (name.to_string(), transcribed) }
+
+    #[test]
+    fn gamla_transkriberade_raderas_nya_sparas() {
+        let now = at("2026-12-21T12:00:00");
+        let s = [
+            sess("inspelning-20261201-090000", true),          // 20 dagar
+            sess("inspelning-20261220-090000-mote", true),     // 1 dag
+        ];
+        let (del, old) = purge_plan(&s, now, 7);
+        assert_eq!(del, vec!["inspelning-20261201-090000".to_string()]);
+        assert_eq!(old, 0);
+    }
+
+    #[test]
+    fn otranskriberade_raderas_aldrig_men_raknas() {
+        let now = at("2026-12-21T12:00:00");
+        let (del, old) = purge_plan(&[sess("inspelning-20261101-090000", false)], now, 7);
+        assert!(del.is_empty());
+        assert_eq!(old, 1);
+    }
+
+    #[test]
+    fn noll_dagar_betyder_aldrig() {
+        let now = at("2026-12-21T12:00:00");
+        let (del, old) = purge_plan(&[sess("inspelning-20200101-000000", true)], now, 0);
+        assert!(del.is_empty() && old == 0);
+    }
+
+    #[test]
+    fn otolkbara_namn_rors_inte() {
+        let now = at("2026-12-21T12:00:00");
+        let (del, old) = purge_plan(&[sess("inspelning-gammal", true), sess("recording-x", true)], now, 1);
+        assert!(del.is_empty() && old == 0);
+    }
+
+    #[test]
+    fn exakt_pa_gransen_raderas() {
+        let now = at("2026-12-21T09:00:00");
+        let (del, _) = purge_plan(&[sess("inspelning-20261214-090000", true)], now, 7);
+        assert_eq!(del.len(), 1);
+    }
+
+    #[test]
+    fn markor_skrivs_bara_i_sessionsmapp() {
+        let root = std::env::temp_dir().join(format!("transkribera-gallring-{}", std::process::id()));
+        let sess_dir = root.join("inspelning-20261221-100000");
+        fs::create_dir_all(&sess_dir).unwrap();
+        mark_transcribed(&sess_dir.join("recording.wav"));
+        assert!(sess_dir.join(TRANSCRIBED_MARKER).exists());
+        mark_transcribed(&root.join("importerad.mp3"));
+        assert!(!root.join(TRANSCRIBED_MARKER).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
 }
 
 /// Kontrollerar att `path` är en inspelningsmapp som ligger DIREKT i `base`.

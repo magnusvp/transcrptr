@@ -215,6 +215,10 @@ async fn transcribe_file(
                     }
                 }
             }
+            // Gallring: markera sessionen som transkriberad (bara vid ett fullständigt resultat).
+            if !cancel.load(Ordering::Relaxed) && !segs.is_empty() {
+                session::mark_transcribed(std::path::Path::new(&file_path));
+            }
             log_line("transcribe_file: klar, returnerar till gränssnittet");
             Ok(segs)
         }))
@@ -416,7 +420,8 @@ pub fn run() {
             allow_asset_path,
             crashguard::take_crash_marker,
             crashguard::get_gpu_info,
-            get_gpu_devices
+            get_gpu_devices,
+            session::purge_recordings
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
