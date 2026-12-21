@@ -241,7 +241,13 @@ let wasapiRecordingReady = false; // Rust har recording.wav på disk — save_au
 let recordingDir         = "";    // Mapp där sessions sparas; tom = default från Rust
 let threadCount          = 4;     // Antal CPU-trådar för whisper.cpp (1-16); cap för att undvika krasch på multi-core
 let gpuDeviceIndex       = null;  // GPU-index (0-7) eller null = auto. Multi-GPU-stöd via WhisperContextParameters.gpu_device
-let gpuOverview         = null;  // get_gpu_devices: grafikkort, auto-index och modellförslag
+let gpuOverview         = null;
+// Gallring: dagar innan transkriberade inspelningar raderas (0 = aldrig). Standard 7.
+let retentionDays        = (() => {
+  const v = parseInt(localStorage.getItem("retentionDays") ?? "7", 10);
+  return [0, 1, 7, 30].includes(v) ? v : 7;
+})();
+let lastPurge            = null;  // senaste resultatet från purge_recordings  // get_gpu_devices: grafikkort, auto-index och modellförslag
 let audioContext = null;
 let analyzer = null;
 let micStream = null;
@@ -611,6 +617,8 @@ async function initialize() {
     const dirInput = document.getElementById("recording-dir-path");
     if (dirInput) dirInput.value = recordingDir;
     updateNetworkDirHint();
+    runRetention();
+    setInterval(runRetention, 6 * 60 * 60 * 1000); // även om appen står öppen i flera dagar
     if (!(saved && saved.trim()) && !localStorage.getItem("legacyDirNoticeShown")) {
       const legacy = await invoke("legacy_network_recording_dir");
       if (legacy) {
@@ -1253,10 +1261,47 @@ async function refreshRecordingsUsage() {
     if (sum.count > 0) {
       const mb = (sum.total_bytes / 1048576).toFixed(0);
       el.textContent = `${sum.count} inspelning${sum.count === 1 ? "" : "ar"} · ${mb} MB`;
+      const old = lastPurge?.untranscribedOld ?? 0;
+      if (retentionDays > 0 && old > 0) {
+        el.textContent += ` · ${old} äldre än ${retentionDays} dag${retentionDays === 1 ? "" : "ar"} är inte transkriberade och sparas tills du raderar dem.`;
+      }
     } else {
       el.textContent = "Inga sparade inspelningar.";
     }
   } catch (_) { /* tyst — diskinfo är icke-kritisk */ }
+}
+
+// ── Gallring ────────────────────────────────────────────────────────────────
+async function runRetention() {
+  if (!recordingDir || isRecording) return;
+  try {
+    lastPurge = await invoke("purge_recordings", { recordingDir, days: retentionDays });
+    if (lastPurge.deleted > 0) {
+      logToFile(`gallring: raderade ${lastPurge.deleted} inspelningar (${Math.round(lastPurge.deletedBytes / 1048576)} MB)`);
+    }
+  } catch (e) {
+    logToFile(`gallring: misslyckades: ${e}`);
+  }
+}
+
+const retentionSelect = document.getElementById("retention-select");
+if (retentionSelect) {
+  retentionSelect.value = String(retentionDays);
+  retentionSelect.addEventListener("change", async () => {
+    const days = parseInt(retentionSelect.value, 10);
+    // Kortare tid kan radera inspelningar direkt: fråga först.
+    if (days > 0 && (retentionDays === 0 || days < retentionDays)) {
+      const ok = await showConfirm(
+        `Transkriberade inspelningar som är äldre än ${days} dag${days === 1 ? "" : "ar"} raderas nu och framöver. Inspelningar som inte har transkriberats sparas.`,
+        "Radera ljud automatiskt", "Radera");
+      if (!ok) { retentionSelect.value = String(retentionDays); return; }
+    }
+    retentionDays = days;
+    localStorage.setItem("retentionDays", String(days));
+    logToFile(`gallring: ${days === 0 ? "avstängd" : days + " dagar"}`);
+    await runRetention();
+    refreshRecordingsUsage();
+  });
 }
 
 // Radera alla sessionsmappar i recordingDir efter bekräftelse.

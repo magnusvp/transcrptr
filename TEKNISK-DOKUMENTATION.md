@@ -50,7 +50,7 @@ Allt är **per användare**. Inget skrivs till maskingemensamma platser.
 | **Ordlistor** | `%APPDATA%\com.patriksvensk.transcrptr\ordlistor.json` | kB | En fil med alla ordlistor. Kan säkerhetskopieras. Se §3. |
 | **Loggfil** | `%LOCALAPPDATA%\com.patriksvensk.transcrptr\transcrptr.log` (och `.old.log`) | Max **4 MB** (roteras var 7:e dag eller vid 2 MB) | Diagnostik. Ligger i Local eftersom den är maskinspecifik och inte bör roama. |
 | **Inställningar** (localStorage) | `%LOCALAPPDATA%\com.patriksvensk.transcrptr\EBWebView\Default\Local Storage\` | Några MB | WebView2:s egen lagring. Se §3. |
-| **Inspelningar** | Användarvald mapp, eller default bredvid programfilen (`<mapp med .exe>\Transkribera-Inspelningar\`). Om mappen är skrivskyddad (t.ex. `C:\Program Files`) eller ligger på en nätverksdisk (UNC eller mappad enhet, från v2.4.3) faller appen automatiskt tillbaka till `%LOCALAPPDATA%\com.patriksvensk.transcrptr\Transkribera-Inspelningar\`. | **~115 MB per timme** | Medvetet nära användaren när det går, med skrivbar fallback för MSI-installationer. |
+| **Inspelningar** | Användarvald mapp. Standard (fork magnusvp): `%LOCALAPPDATA%\com.patriksvensk.transcrptr\Transkribera-Inspelningar\`; mappen bredvid programfilen används bara om den redan innehåller inspelningar. Tidigare default: bredvid programfilen (`<mapp med .exe>\Transkribera-Inspelningar\`). Om mappen är skrivskyddad (t.ex. `C:\Program Files`) eller ligger på en nätverksdisk (UNC eller mappad enhet, från v2.4.3) faller appen automatiskt tillbaka till `%LOCALAPPDATA%\com.patriksvensk.transcrptr\Transkribera-Inspelningar\`. | **~115 MB per timme** | Medvetet nära användaren när det går, med skrivbar fallback för MSI-installationer. |
 | **Exporterad text/ljud** | Där användaren väljer i spardialogen | Varierar | Användarstyrt. |
 
 ### Sessionsmappar
@@ -420,10 +420,13 @@ lämnar datorn.
 
 Att uppmärksamma vid införande:
 
-1. **Inspelningar raderas aldrig automatiskt.** De ackumuleras (~115 MB per timme) tills
-   användaren rensar dem via Inställningar → "Radera alla ljudinspelningar", eller manuellt.
-2. **Ingen gallringsrutin är inbyggd.** Verksamheten behöver egna rutiner för hur länge
-   mötesinspelningar får sparas.
+1. **Gallring (fork magnusvp):** inspelningar som har transkriberats raderas automatiskt efter
+   1, 7 (standard) eller 30 dagar, eller aldrig (Inställningar → Inspelningar → "Radera ljud
+   automatiskt"). En lyckad transkribering skriver markören `.transkriberad` i sessionsmappen.
+   Åldern räknas från mappnamnet. Gallringen körs vid start och var sjätte timme.
+2. **Otranskriberade inspelningar raderas aldrig automatiskt**, inte heller avbrutna (råspår).
+   De räknas och visas i inställningarna. Verksamheten behöver fortfarande egna rutiner för
+   hur länge mötesinspelningar får sparas.
 3. **Inspelningar överlever avinstallation** (§5).
 4. **Råspår kan ligga kvar efter krasch** och innehåller lika känsligt material som den färdiga
    inspelningen (§2).

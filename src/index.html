@@ -314,8 +314,19 @@
             <input type="text" id="recording-dir-path" readonly class="field font-mono text-[13px] truncate" placeholder="Standardmapp" />
             <button id="btn-browse-recording-dir" class="btn shrink-0">Bläddra…</button>
           </div>
-          <p id="recording-dir-network" class="hidden hint mt-2" role="note">Mappen ligger på en nätverksdisk. Inspelningen skrivs då över nätverket, vilket går långsammare och kan avbrytas om anslutningen försvinner. Välj gärna en lokal mapp, till exempel i Hämtade filer.</p>
+          <p id="recording-dir-network" class="hidden hint mt-2" role="note">Mappen ligger på en nätverksdisk. Inspelningen skrivs då över nätverket, vilket går långsammare och kan avbrytas om anslutningen försvinner. Välj gärna en lokal mapp, till exempel standardmappen.</p>
           <p id="recordings-usage" class="hint mt-2"></p>
+
+          <div class="mt-4 flex flex-col gap-1">
+            <label for="retention-select" class="text-sm font-semibold">Radera ljud automatiskt</label>
+            <p class="hint">Inspelningar som har transkriberats raderas efter vald tid. Inspelningar som inte har transkriberats raderas aldrig automatiskt. Sparade textfiler påverkas inte, så spara texten om du vill behålla den.</p>
+            <select id="retention-select" class="field">
+              <option value="0">Aldrig</option>
+              <option value="1">Efter 1 dag</option>
+              <option value="7">Efter 7 dagar</option>
+              <option value="30">Efter 30 dagar</option>
+            </select>
+          </div>
 
           <button id="btn-stereo-mix-help" type="button" class="hidden btn btn-sm mt-4">
             <span class="material-symbols-outlined">info</span>
