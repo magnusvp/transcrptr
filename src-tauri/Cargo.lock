@@ -5136,6 +5136,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tokio",
  "whisper-rs",
+ "whisper-rs-sys",
  "windows 0.58.0",
 ]
 

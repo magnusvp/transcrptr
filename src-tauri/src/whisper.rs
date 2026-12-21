@@ -127,6 +127,14 @@ fn load_context(model_path: &Path, use_gpu: bool, gpu_device: Option<i32>) -> Re
     }
 }
 
+/// Abort-callback för whisper.cpp. `user_data` pekar på en `AtomicBool` som lever under hela anropet.
+unsafe extern "C" fn abort_trampoline(user_data: *mut std::ffi::c_void) -> bool {
+    if user_data.is_null() {
+        return false;
+    }
+    (*(user_data as *const AtomicBool)).load(Ordering::Relaxed)
+}
+
 pub(crate) struct WhisperEngine {
     ctx: WhisperContext,
     language: String,
@@ -204,11 +212,16 @@ impl Engine for WhisperEngine {
         params.set_progress_callback_safe(move |p| cb.store(p, Ordering::Relaxed));
 
         // Avbryt mitt i en del: whisper.cpp frågar abort-callbacken under körningen.
-        // `cancel` lever inte tillräckligt länge för callbacken, så pollningstråden
-        // nedan för över avbrottet till en egen flagga.
+        // Pollningstråden nedan för över `cancel` till flaggan `abort`.
+        // OBS: whisper-rs 0.16:s set_abort_callback_safe är trasig (trampolinen tolkar
+        // Box<dyn FnMut> som den konkreta closuretypen och läser skräp, vilket avbryter
+        // direkt: "failed to encode", GenericError(-6)). Därför en egen C-callback som
+        // läser flaggan via en pekare. `abort` lever tills full() har returnerat.
         let abort = Arc::new(AtomicBool::new(false));
-        let abort_cb = Arc::clone(&abort);
-        params.set_abort_callback_safe(move || abort_cb.load(Ordering::Relaxed));
+        unsafe {
+            params.set_abort_callback(Some(abort_trampoline));
+            params.set_abort_callback_user_data(Arc::as_ptr(&abort) as *mut std::ffi::c_void);
+        }
 
         let done = AtomicBool::new(false);
         let res = std::thread::scope(|sc| {
