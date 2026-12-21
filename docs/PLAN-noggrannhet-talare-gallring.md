@@ -8,7 +8,12 @@ Status (2026-12-21):
 - PR2 delvis klar (fix/gpu-auto-och-avbryt, i main): auto väljer separat grafikkort via ggml:s enhetsregister
   (på XPS 16 var index 0 = Intel Arc), Avbryt fungerar mitt i en del (egen abort-callback; whisper-rs 0.16:s
   set_abort_callback_safe är trasig). Kvar: lista med grafikkort i gränssnittet i stället för rått index.
-- Nästa: PR1 (modellval efter hårdvara) — list_gpu_devices() ger VRAM för förslaget.
+- PR1 + PR2 klara (feature/modellval-och-gpu-lista, i main): "Mest noggrann" (KB-whisper Large q5_0) visas
+  vid separat grafikkort med >= 4000 MB eget minne; modellen som passar datorn märks "rekommenderas för din
+  dator"; GPU-index ersatt av lista med grafikkortens namn. Testat på XPS 16 (RTX 4070): fungerar;
+  Noggrann (medium) ca 2x snabbare än Mest noggrann (large).
+- Kvar: PR4 (gallring), PR3 (separata spår), issue till whisper-rs om set_abort_callback_safe,
+  säkerhetsrapport om minisign.key till upphovspersonen.
 
 ## Mål
 
