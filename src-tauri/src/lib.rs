@@ -307,6 +307,38 @@ async fn save_text_file(app_handle: AppHandle, content: String) -> Result<(), St
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GpuOverview {
+    devices: Vec<whisper::GpuDevice>,
+    /// Index som "Automatiskt" väljer, om något grafikkort finns.
+    auto_index: Option<i32>,
+    /// Modell som föreslås för datorn: "large" eller "pianissimo".
+    recommended: &'static str,
+}
+
+/// Grafikkort i den ordning whisper.cpp numrerar dem, plus automatiskt val och modellförslag.
+/// Startar Vulkan, så gränssnittet anropar den bara när GPU-acceleration är påslagen.
+#[tauri::command]
+async fn get_gpu_devices(use_gpu: bool) -> Result<GpuOverview, String> {
+    tokio::task::spawn_blocking(move || {
+        let devices = if use_gpu {
+            std::panic::catch_unwind(whisper::list_gpu_devices).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let auto_index = whisper::pick_auto_device(&devices);
+        let recommended = whisper::recommend_model(&devices, use_gpu);
+        log_line(&format!(
+            "get_gpu_devices: {} kort, auto={auto_index:?}, förslag={recommended}",
+            devices.len()
+        ));
+        GpuOverview { devices, auto_index, recommended }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn pick_audio_file(app_handle: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::FilePath;
@@ -383,7 +415,8 @@ pub fn run() {
             session::rename_session,
             allow_asset_path,
             crashguard::take_crash_marker,
-            crashguard::get_gpu_info
+            crashguard::get_gpu_info,
+            get_gpu_devices
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

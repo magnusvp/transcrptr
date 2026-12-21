@@ -35,7 +35,8 @@ fn thread_count(user_pref: Option<u32>) -> i32 {
 }
 
 /// En GPU så som whisper.cpp numrerar dem: `index` är det värde som `gpu_device` ska ha.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct GpuDevice {
     pub(crate) index: i32,
     pub(crate) name: String,
@@ -84,6 +85,19 @@ pub(crate) fn pick_auto_device(devices: &[GpuDevice]) -> Option<i32> {
     devices.iter().find(|d| !d.integrated)
         .or_else(|| devices.first())
         .map(|d| d.index)
+}
+
+/// Minsta dedikerade grafikminne för att föreslå KB-whisper Large (q5_0 ca 1 GB vikter
+/// plus arbetsminne ca 0,5 GB). Med marginal, eftersom andra program också använder kortet.
+pub(crate) const LARGE_MIN_VRAM_MB: u64 = 4000;
+
+/// Föreslagen modell för datorn: Large med ett separat grafikkort med tillräckligt minne,
+/// annars Pianissimo (snabbast på processorn). Medium föreslås inte: utan separat kort
+/// är den långsam, och med ett räcker det oftast till Large.
+pub(crate) fn recommend_model(devices: &[GpuDevice], use_gpu: bool) -> &'static str {
+    let strong_gpu = use_gpu
+        && devices.iter().any(|d| !d.integrated && d.memory_total_mb >= LARGE_MIN_VRAM_MB);
+    if strong_gpu { "large" } else { "pianissimo" }
 }
 
 fn load_context(model_path: &Path, use_gpu: bool, gpu_device: Option<i32>) -> Result<WhisperContext, String> {
@@ -298,6 +312,27 @@ mod tests {
     #[test]
     fn auto_utan_gpu_ger_inget() {
         assert_eq!(pick_auto_device(&[]), None);
+    }
+
+    fn with_mem(mut d: GpuDevice, mb: u64) -> GpuDevice { d.memory_total_mb = mb; d }
+
+    #[test]
+    fn large_foreslas_med_separat_kort_och_tillrackligt_minne() {
+        let devs = [with_mem(dev(0, true), 37000), with_mem(dev(1, false), 7948)];
+        assert_eq!(recommend_model(&devs, true), "large");
+    }
+
+    #[test]
+    fn integrerat_kort_raknas_inte_aven_med_mycket_delat_minne() {
+        // Intel Arc rapporterar delat systemminne (37 GB på XPS 16), inte eget grafikminne.
+        assert_eq!(recommend_model(&[with_mem(dev(0, true), 37000)], true), "pianissimo");
+    }
+
+    #[test]
+    fn for_lite_grafikminne_eller_gpu_avstangd_ger_pianissimo() {
+        assert_eq!(recommend_model(&[with_mem(dev(0, false), 2048)], true), "pianissimo");
+        assert_eq!(recommend_model(&[with_mem(dev(0, false), 8192)], false), "pianissimo");
+        assert_eq!(recommend_model(&[], true), "pianissimo");
     }
 
     /// Manuellt test mot riktig modell:
