@@ -58,9 +58,11 @@ minisign-verify = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal = "0.15.3"
 whisper-rs = { version = "0.16", features = ["metal"] }
+whisper-rs-sys = "0.15"  # ggml:s enhetsregister (val av grafikkort), samma version som whisper-rs använder
 
 [target.'cfg(target_os = "windows")'.dependencies]
 whisper-rs = { version = "0.16" }  # Vulkan styrs av featuren `vulkan` ovan
+whisper-rs-sys = "0.15"  # ggml:s enhetsregister (val av grafikkort), samma version som whisper-rs använder
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",

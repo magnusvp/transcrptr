@@ -34,8 +34,76 @@ fn thread_count(user_pref: Option<u32>) -> i32 {
     chosen as i32
 }
 
+/// En GPU så som whisper.cpp numrerar dem: `index` är det värde som `gpu_device` ska ha.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GpuDevice {
+    pub(crate) index: i32,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) integrated: bool,
+    pub(crate) memory_total_mb: u64,
+}
+
+/// Räknar upp grafikkorten via ggml:s backend-register, i exakt samma ordning som
+/// whisper.cpp använder för `gpu_device` (bara GPU- och IGPU-enheter räknas).
+/// Utan Vulkan i bygget blir listan tom.
+pub(crate) fn list_gpu_devices() -> Vec<GpuDevice> {
+    use std::ffi::CStr;
+    use whisper_rs_sys as sys;
+    let mut out = Vec::new();
+    unsafe {
+        let mut index = 0i32;
+        for i in 0..sys::ggml_backend_dev_count() {
+            let dev = sys::ggml_backend_dev_get(i);
+            let t = sys::ggml_backend_dev_type(dev);
+            let integrated = t == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU;
+            if t != sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU && !integrated {
+                continue;
+            }
+            let mut props: sys::ggml_backend_dev_props = std::mem::zeroed();
+            sys::ggml_backend_dev_get_props(dev, &mut props);
+            let text = |p: *const std::os::raw::c_char| {
+                if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            };
+            out.push(GpuDevice {
+                index,
+                name: text(props.name),
+                description: text(props.description),
+                integrated,
+                memory_total_mb: (props.memory_total / 1_048_576) as u64,
+            });
+            index += 1;
+        }
+    }
+    out
+}
+
+/// Automatiskt val: första separata grafikkortet, annars första integrerade.
+/// whisper.cpp tar annars index 0, som på hybriddatorer ofta är det integrerade kortet.
+pub(crate) fn pick_auto_device(devices: &[GpuDevice]) -> Option<i32> {
+    devices.iter().find(|d| !d.integrated)
+        .or_else(|| devices.first())
+        .map(|d| d.index)
+}
+
 fn load_context(model_path: &Path, use_gpu: bool, gpu_device: Option<i32>) -> Result<WhisperContext, String> {
-    let device = gpu_device.unwrap_or(0);
+    let device = match gpu_device {
+        Some(d) => d,
+        None if use_gpu => {
+            let devices = list_gpu_devices();
+            for d in &devices {
+                log_line(&format!(
+                    "GPU {}: {} ({}) {} MB{}",
+                    d.index, d.description, d.name, d.memory_total_mb,
+                    if d.integrated { ", integrerad" } else { "" }
+                ));
+            }
+            let chosen = pick_auto_device(&devices).unwrap_or(0);
+            log_line(&format!("GPU auto: valde index {chosen}"));
+            chosen
+        }
+        None => 0,
+    };
     log_line(&format!(
         "WhisperContext init: use_gpu={use_gpu}, gpu_device={device}, model={}",
         model_path.display()
@@ -135,14 +203,24 @@ impl Engine for WhisperEngine {
         let cb = Arc::clone(&progress);
         params.set_progress_callback_safe(move |p| cb.store(p, Ordering::Relaxed));
 
+        // Avbryt mitt i en del: whisper.cpp frågar abort-callbacken under körningen.
+        // `cancel` lever inte tillräckligt länge för callbacken, så pollningstråden
+        // nedan för över avbrottet till en egen flagga.
+        let abort = Arc::new(AtomicBool::new(false));
+        let abort_cb = Arc::clone(&abort);
+        params.set_abort_callback_safe(move || abort_cb.load(Ordering::Relaxed));
+
         let done = AtomicBool::new(false);
         let res = std::thread::scope(|sc| {
             sc.spawn(|| {
                 let mut last = -1;
-                while !done.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+                while !done.load(Ordering::Relaxed) {
+                    if cancel.load(Ordering::Relaxed) {
+                        abort.store(true, Ordering::Relaxed);
+                        break;
+                    }
                     let p = progress.load(Ordering::Relaxed);
                     if p != last { on_progress(p); last = p; }
-                    if p >= 100 { break; }
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
@@ -151,6 +229,11 @@ impl Engine for WhisperEngine {
             r
         });
         log_line("whisper: full() klar");
+        if abort.load(Ordering::Relaxed) {
+            log_line("whisper: avbruten av användaren");
+            drop(wstate);
+            return Ok(Vec::new());
+        }
         res.map_err(|e| format!("Transkribering misslyckades: {e:?}"))?;
 
         let mut out = Vec::new();
@@ -184,6 +267,25 @@ impl Engine for WhisperEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dev(index: i32, integrated: bool) -> GpuDevice {
+        GpuDevice { index, name: format!("Vulkan{index}"), description: String::new(), integrated, memory_total_mb: 0 }
+    }
+
+    #[test]
+    fn auto_valjer_separat_kort_fore_integrerat() {
+        assert_eq!(pick_auto_device(&[dev(0, true), dev(1, false)]), Some(1));
+    }
+
+    #[test]
+    fn auto_tar_integrerat_om_inget_separat_finns() {
+        assert_eq!(pick_auto_device(&[dev(0, true)]), Some(0));
+    }
+
+    #[test]
+    fn auto_utan_gpu_ger_inget() {
+        assert_eq!(pick_auto_device(&[]), None);
+    }
 
     /// Manuellt test mot riktig modell:
     /// WHISPER_MODEL=<ggml-fil> TEST_WAV=<16 kHz wav> cargo test --release --lib -- --ignored --nocapture whisper_e2e
