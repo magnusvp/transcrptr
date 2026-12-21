@@ -402,15 +402,15 @@
                 <label class="flex items-start gap-3 cursor-pointer select-none">
                   <input type="checkbox" id="gpu-toggle" class="w-5 h-5 accent-primary cursor-pointer shrink-0 mt-1" checked>
                   <span class="text-sm font-semibold">GPU-acceleration (Vulkan)
-                    <span class="block hint font-normal">Använder grafikkortet för snabbare transkribering med Whisper. Av som standard på datorer med bara Intel-grafik, och stängs av automatiskt om en transkribering kraschar. Stäng av om du har flera grafikkort eller en NPU, äldre eller integrerade grafikkort, eller om transkriberingen kraschar.</span>
+                    <span class="block hint font-normal">Använder grafikkortet för snabbare transkribering med Whisper. Av som standard på datorer med bara Intel-grafik, och stängs av automatiskt om en transkribering kraschar. Stäng av om du har ett äldre grafikkort eller om transkriberingen kraschar.</span>
                   </span>
                 </label>
-                <div class="flex items-center gap-3">
-                  <div class="flex-1">
-                    <label for="gpu-device-index" class="text-sm font-semibold">GPU-index</label>
-                    <p class="hint">Vid flera grafikkort: testa 0, 1, 2 för att välja ett specifikt. Tomt ger automatiskt val.</p>
-                  </div>
-                  <input type="number" id="gpu-device-index" min="0" max="7" placeholder="auto" class="field w-20">
+                <div class="flex flex-col gap-1">
+                  <label for="gpu-device-select" class="text-sm font-semibold">Grafikkort</label>
+                  <p class="hint">Automatiskt väljer ett separat grafikkort före det inbyggda, om datorn har båda.</p>
+                  <select id="gpu-device-select" class="field">
+                    <option value="">Automatiskt</option>
+                  </select>
                 </div>
               </div>
 

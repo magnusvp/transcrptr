@@ -241,6 +241,7 @@ let wasapiRecordingReady = false; // Rust har recording.wav på disk — save_au
 let recordingDir         = "";    // Mapp där sessions sparas; tom = default från Rust
 let threadCount          = 4;     // Antal CPU-trådar för whisper.cpp (1-16); cap för att undvika krasch på multi-core
 let gpuDeviceIndex       = null;  // GPU-index (0-7) eller null = auto. Multi-GPU-stöd via WhisperContextParameters.gpu_device
+let gpuOverview         = null;  // get_gpu_devices: grafikkort, auto-index och modellförslag
 let audioContext = null;
 let analyzer = null;
 let micStream = null;
@@ -643,11 +644,11 @@ async function initialize() {
       const n = parseInt(savedGpuIdx, 10);
       if (Number.isFinite(n) && n >= 0 && n <= 7) gpuDeviceIndex = n;
     }
-    const gpuIdxInput = document.getElementById("gpu-device-index");
-    if (gpuIdxInput) gpuIdxInput.value = gpuDeviceIndex === null ? "" : String(gpuDeviceIndex);
-    if (gpuIdxInput) {
-      gpuIdxInput.addEventListener("input", () => {
-        const raw = gpuIdxInput.value.trim();
+    const gpuSelect = document.getElementById("gpu-device-select");
+    renderGpuSelect();
+    if (gpuSelect) {
+      gpuSelect.addEventListener("change", () => {
+        const raw = gpuSelect.value;
         if (raw === "") {
           gpuDeviceIndex = null;
           localStorage.removeItem("gpuDeviceIndex");
@@ -658,6 +659,7 @@ async function initialize() {
             localStorage.setItem("gpuDeviceIndex", String(n));
           }
         }
+        logToFile(`grafikkort: valt index ${gpuDeviceIndex === null ? "auto" : gpuDeviceIndex}`);
       });
     }
   } catch (e) {
@@ -790,17 +792,65 @@ function setupV11Handlers() {
 // (och laddar ned den först om den saknas). Allt annat som ligger på disken (large,
 // ordagrann, icke-kvantiserad medium) kommer från äldre versioner och visas separat.
 // ─────────────────────────────────────────────────────────────────────────────
+// "Mest noggrann" (KB-whisper Large) visas bara när datorn har ett separat grafikkort med
+// tillräckligt minne (se recommend_model i whisper.rs), eller om modellen redan finns på datorn.
+// Utan sådant kort är Large mycket långsam, och då hålls listan på tre val.
 const MODEL_CHOICES = [
-  { size: "pianissimo", title: "Snabbast", tag: "rekommenderas, endast svenska",
+  { size: "pianissimo", title: "Snabbast", tag: "endast svenska",
     desc: "Körs på processorn och är oftast snabbast på vanliga datorer." },
   { size: "medium", title: "Noggrann", tag: "endast svenska",
     desc: "Högre noggrannhet på svenska, men tar längre tid." },
+  { size: "large", title: "Mest noggrann", tag: "endast svenska", gpuOnly: true,
+    desc: "Bäst på svenska. Snabb med ett separat grafikkort, mycket långsam utan." },
   { size: "turbo", title: "Flera språk", tag: "",
     desc: "För engelska, blandspråkigt eller internationella möten." },
 ];
 
 function choiceMatches(choice, m) {
-  return m.size === choice.size && (choice.size !== "medium" || (m.quantized && m.revision === "standard"));
+  const kb = choice.size === "medium" || choice.size === "large";
+  return m.size === choice.size && (!kb || (m.quantized && m.revision === "standard"));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Grafikkort: lista i samma ordning som whisper.cpp numrerar dem, automatiskt val och
+// modellförslag. Hämtas när inställningarna öppnas (startar Vulkan, så inte vid appstart).
+// ─────────────────────────────────────────────────────────────────────────────
+async function loadGpuOverview() {
+  try {
+    gpuOverview = await invoke("get_gpu_devices", { useGpu });
+  } catch (e) {
+    gpuOverview = null;
+    logToFile(`grafikkort: kunde inte räkna upp: ${e}`);
+  }
+  renderGpuSelect();
+  refreshModelList();
+}
+
+function gpuLabel(d) {
+  const name = d.description || d.name;
+  const mem = d.integrated ? "integrerat" : `${Math.round(d.memoryTotalMb / 1024)} GB`;
+  return `${name} (${mem})`;
+}
+
+function renderGpuSelect() {
+  const sel = document.getElementById("gpu-device-select");
+  if (!sel) return;
+  const devices = gpuOverview?.devices ?? [];
+  const auto = devices.find(d => d.index === gpuOverview?.autoIndex);
+  sel.innerHTML = "";
+  const add = (value, text) => {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = text;
+    sel.appendChild(o);
+  };
+  add("", auto ? `Automatiskt (${gpuLabel(auto)})` : "Automatiskt");
+  for (const d of devices) add(String(d.index), gpuLabel(d));
+  // Ett sparat index som inte finns i listan (t.ex. innan listan hämtats) ska inte försvinna.
+  if (gpuDeviceIndex !== null && !devices.some(d => d.index === gpuDeviceIndex)) {
+    add(String(gpuDeviceIndex), `Grafikkort ${gpuDeviceIndex}`);
+  }
+  sel.value = gpuDeviceIndex === null ? "" : String(gpuDeviceIndex);
 }
 function isCurrentModel(m) {
   return MODEL_CHOICES.some(c => choiceMatches(c, m));
@@ -905,8 +955,11 @@ async function refreshModelList() {
   }
   modelList.innerHTML = "";
 
+  const recommended = gpuOverview ? gpuOverview.recommended : "pianissimo";
   for (const c of MODEL_CHOICES) {
     const m = models.find(x => choiceMatches(c, x));
+    if (c.gpuOnly && !m && recommended !== c.size) continue;
+    const tag = [c.size === recommended ? "rekommenderas för din dator" : "", c.tag].filter(Boolean).join(", ");
     const active = !!m && isActiveModel(m);
     const status = !m
       ? `Inte nedladdad · ca ${formatMb(modelSizeMb(c.size, true))}`
@@ -915,7 +968,7 @@ async function refreshModelList() {
       ? [iconButton("delete", `Ta bort ${c.title}`, () => deleteModel(m, c.title), "btn-danger")]
       : [iconButton("download", `Ladda ned ${c.title}`, () => startModelDownload(c.size))];
     modelList.appendChild(modelRow({
-      title: c.title, tag: c.tag, desc: c.desc, status, active, actions,
+      title: c.title, tag, desc: c.desc, status, active, actions,
       onPick: () => {
         if (!m) startModelDownload(c.size);
         else if (!active) activateModel(m, c.title);
@@ -1142,7 +1195,7 @@ function disableControls() {
 // större — används för att visa storlek på knappen och varna före stora hämtningar.
 const MODEL_SIZES_MB = {
   "medium-true": 900,  "medium-false": 1500,
-  "large-true": 2000,  "large-false": 3000,
+  "large-true": 1100,  "large-false": 3000,   // large q5_0: ungefärlig, ca 1,1 GB
   "turbo-true": 1500,  "turbo-false": 1500,   // turbo är alltid q8_0
   "pianissimo-true": 700, "pianissimo-false": 700, // Pianissimo int8 (en variant)
 };
@@ -1187,6 +1240,7 @@ btnSettings.addEventListener("click", () => {
   loadSettings(); // refresh form
   settingsModal.classList.remove("hidden");
   refreshRecordingsUsage();
+  if (navigator.userAgent.includes("Windows")) loadGpuOverview();
 });
 
 // Visar antal inspelningar + total storlek i settings (Mapp för inspelningar).
@@ -2791,6 +2845,7 @@ const gpuToggleEl = document.getElementById("gpu-toggle");
 gpuToggleEl && gpuToggleEl.addEventListener("change", () => {
   useGpu = gpuToggleEl.checked;
   localStorage.setItem("useGpu", useGpu.toString());
+  loadGpuOverview(); // förslaget beror på om grafikkortet får användas
 });
 
 // Identifiera talare: kryssa i → hämta modellerna (en gång) om de saknas.
