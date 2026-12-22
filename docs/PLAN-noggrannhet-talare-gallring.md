@@ -12,8 +12,12 @@ Status (2026-12-21):
   vid separat grafikkort med >= 4000 MB eget minne; modellen som passar datorn märks "rekommenderas för din
   dator"; GPU-index ersatt av lista med grafikkortens namn. Testat på XPS 16 (RTX 4070): fungerar;
   Noggrann (medium) ca 2x snabbare än Mest noggrann (large).
-- Kvar: PR4 (gallring), PR3 (separata spår), issue till whisper-rs om set_abort_callback_safe,
-  säkerhetsrapport om minisign.key till upphovspersonen.
+- PR4 klar (feature/gallring, i main): ny standardmapp i %LOCALAPPDATA%, gallring av transkriberade inspelningar.
+- Bibliotek klart (feature/bibliotek, i main): sidolista, transkript.json och meta.json per inspelning,
+  titel/grupp, radera bara ljud, import kopierar in filen, separat gallring av ljud och text.
+- Nästa, i ordning: (1) manuell rättning av talare i transkriptet, (2) PR3 separata spår,
+  (3) röstprofiler (biometri: samtycke för andra än användaren själv).
+- Övrigt kvar: issue till whisper-rs om set_abort_callback_safe, säkerhetsrapport om minisign.key.
 
 ## Mål
 
