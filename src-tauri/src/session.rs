@@ -145,7 +145,7 @@ enum SessionPlan {
     Mix { mic: Option<PathBuf>, lb: Option<PathBuf>, comms: Option<PathBuf> },
 }
 
-fn non_empty_file(p: &std::path::Path) -> bool {
+pub(crate) fn non_empty_file(p: &std::path::Path) -> bool {
     p.is_file() && fs::metadata(p).map(|m| m.len() > 44).unwrap_or(false)
 }
 
@@ -403,11 +403,13 @@ pub(crate) struct RecordingInfo {
     pub(crate) has_ready: bool,
     /// Råspår finns men ingen färdig recording.wav — avbruten inspelning som kan återställas.
     pub(crate) recoverable: bool,
+    /// Har transkriberats (markör eller sparat transkript).
+    pub(crate) transcribed: bool,
     pub(crate) size_bytes: u64,
 }
 
 /// Tolkar `inspelning-20260906-134318[-namn]` → ("2026-09-06T13:43:18", "namn").
-fn parse_session_name(name: &str) -> Option<(String, String)> {
+pub(crate) fn parse_session_name(name: &str) -> Option<(String, String)> {
     let rest = name.strip_prefix("inspelning-").or_else(|| name.strip_prefix("recording-"))?;
     let mut it = rest.splitn(3, '-');
     let (d, t) = (it.next()?, it.next()?);
@@ -453,6 +455,7 @@ pub(crate) async fn list_recordings(
             started,
             has_ready,
             recoverable: !has_ready && has_parts,
+            transcribed: p.join(TRANSCRIBED_MARKER).exists() || p.join(crate::library::TRANSCRIPT_FILE).exists(),
             size_bytes: get_dir_size(&p),
         });
     }
@@ -561,77 +564,136 @@ fn session_started(name: &str) -> Option<chrono::NaiveDateTime> {
     chrono::NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S").ok()
 }
 
-/// Delar upp sessionerna i (att radera, antal gamla som inte är transkriberade).
-/// `sessions` = (mappnamn, transkriberad). `days == 0` betyder att inget gallras.
-/// Mappar vars namn inte går att tolka rörs aldrig.
-fn purge_plan(sessions: &[(String, bool)], now: chrono::NaiveDateTime, days: u32) -> (Vec<String>, usize) {
-    if days == 0 {
-        return (Vec::new(), 0);
-    }
-    let limit = chrono::Duration::days(days as i64);
-    let mut delete = Vec::new();
+/// Vad gallringen gör med en session.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(crate) enum PurgeAction {
+    /// Hela mappen raderas (text och ljud).
+    DeleteAll,
+    /// Bara ljudfilerna raderas; transkriptet ligger kvar i biblioteket.
+    DeleteAudio,
+}
+
+/// Sessionens läge, som underlag för gallringen.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionState {
+    pub(crate) name: String,
+    /// Transkriberingen lyckades (markör eller sparat transkript).
+    pub(crate) transcribed: bool,
+    /// Transkriptet finns sparat i mappen (transkript.json).
+    pub(crate) has_transcript: bool,
+    /// Någon ljudfil finns kvar.
+    pub(crate) has_audio: bool,
+}
+
+/// Bestämmer gallringen. `audio_days`: ljud i transkriberade inspelningar; `text_days`: hela
+/// inspelningen inklusive transkript. 0 = aldrig. Returnerar (åtgärder, antal gamla som inte är
+/// transkriberade). Otranskriberade raderas aldrig; mappar med otolkbara namn rörs aldrig.
+/// Inspelningar som transkriberades före biblioteket (markör men inget transkript) raderas helt
+/// när ljudet gallras, som tidigare: det finns ingen text att spara.
+pub(crate) fn purge_plan(
+    sessions: &[SessionState],
+    now: chrono::NaiveDateTime,
+    audio_days: u32,
+    text_days: u32,
+) -> (Vec<(String, PurgeAction)>, usize) {
+    let older = |started: chrono::NaiveDateTime, days: u32| {
+        days > 0 && now - started >= chrono::Duration::days(days as i64)
+    };
+    let mut actions = Vec::new();
     let mut untranscribed_old = 0;
-    for (name, transcribed) in sessions {
-        let Some(started) = session_started(name) else { continue };
-        if now - started < limit {
-            continue;
-        }
-        if *transcribed {
-            delete.push(name.clone());
-        } else {
-            untranscribed_old += 1;
+    for s in sessions {
+        let Some(started) = session_started(&s.name) else { continue };
+        if s.has_transcript && older(started, text_days) {
+            actions.push((s.name.clone(), PurgeAction::DeleteAll));
+        } else if older(started, audio_days) {
+            if !s.transcribed {
+                untranscribed_old += 1;
+            } else if !s.has_transcript {
+                actions.push((s.name.clone(), PurgeAction::DeleteAll));
+            } else if s.has_audio {
+                actions.push((s.name.clone(), PurgeAction::DeleteAudio));
+            }
         }
     }
-    (delete, untranscribed_old)
+    (actions, untranscribed_old)
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PurgeSummary {
+    /// Inspelningar som raderades helt.
     pub(crate) deleted: usize,
+    /// Inspelningar där bara ljudet raderades (texten finns kvar).
+    pub(crate) audio_deleted: usize,
     pub(crate) deleted_bytes: u64,
     /// Inspelningar äldre än gränsen som inte har transkriberats (sparas).
     pub(crate) untranscribed_old: usize,
 }
 
-/// Raderar transkriberade inspelningar äldre än `days` dagar i inspelningsmappen.
+pub(crate) fn session_state(dir: &Path, name: String) -> SessionState {
+    let has_transcript = dir.join(crate::library::TRANSCRIPT_FILE).is_file();
+    SessionState {
+        transcribed: has_transcript || dir.join(TRANSCRIBED_MARKER).exists(),
+        has_transcript,
+        has_audio: crate::library::has_any_audio(dir),
+        name,
+    }
+}
+
+/// Gallrar inspelningsmappen: ljud efter `days` dagar, hela inspelningen efter `text_days`.
 #[tauri::command]
 pub(crate) async fn purge_recordings(
     app_handle: AppHandle,
     recording_dir: Option<String>,
     days: u32,
+    text_days: Option<u32>,
 ) -> Result<PurgeSummary, String> {
-    let base = match recording_dir.as_deref() {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => default_recording_dir(&app_handle)?,
-    };
-    let mut summary = PurgeSummary { deleted: 0, deleted_bytes: 0, untranscribed_old: 0 };
+    let base = resolve_base(&app_handle, recording_dir.as_deref())?;
+    let text_days = text_days.unwrap_or(0);
+    let mut summary = PurgeSummary { deleted: 0, audio_deleted: 0, deleted_bytes: 0, untranscribed_old: 0 };
     let Ok(rd) = fs::read_dir(&base) else { return Ok(summary) };
-    let sessions: Vec<(String, bool)> = rd.flatten()
+    let sessions: Vec<SessionState> = rd.flatten()
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| is_session_folder(n))
-        .map(|n| { let t = base.join(&n).join(TRANSCRIBED_MARKER).exists(); (n, t) })
+        .map(|n| session_state(&base.join(&n), n))
         .collect();
-    let (delete, untranscribed_old) = purge_plan(&sessions, chrono::Local::now().naive_local(), days);
+    let (actions, untranscribed_old) = purge_plan(&sessions, chrono::Local::now().naive_local(), days, text_days);
     summary.untranscribed_old = untranscribed_old;
-    for name in delete {
+    for (name, action) in actions {
         let target = match validate_recording_path(&base, &base.join(&name)) {
             Ok(t) => t,
             Err(e) => { log_line(&format!("gallring: hoppar över en mapp: {e}")); continue; }
         };
-        let bytes = get_dir_size(&target);
-        match fs::remove_dir_all(&target) {
-            Ok(()) => { summary.deleted += 1; summary.deleted_bytes += bytes; }
-            Err(e) => log_line(&format!("gallring: kunde inte radera en inspelning: {e}")),
+        match action {
+            PurgeAction::DeleteAll => {
+                let bytes = get_dir_size(&target);
+                match fs::remove_dir_all(&target) {
+                    Ok(()) => { summary.deleted += 1; summary.deleted_bytes += bytes; }
+                    Err(e) => log_line(&format!("gallring: kunde inte radera en inspelning: {e}")),
+                }
+            }
+            PurgeAction::DeleteAudio => match crate::library::delete_audio_files(&target) {
+                Ok(bytes) => { summary.audio_deleted += 1; summary.deleted_bytes += bytes; }
+                Err(e) => log_line(&format!("gallring: kunde inte radera ljud: {e}")),
+            },
         }
     }
     // Bara antal och storlek loggas: mappnamn kan avslöja vad mötet handlade om.
     log_line(&format!(
-        "gallring: {} dagar, raderade {} ({} MB), {} gamla otranskriberade sparas",
-        days, summary.deleted, summary.deleted_bytes / 1_048_576, summary.untranscribed_old
+        "gallring: ljud {} d, text {} d: raderade {} helt och ljudet i {} ({} MB), {} gamla otranskriberade sparas",
+        days, text_days, summary.deleted, summary.audio_deleted,
+        summary.deleted_bytes / 1_048_576, summary.untranscribed_old
     ));
     Ok(summary)
+}
+
+/// Inspelningsmappen: användarens val, annars standardmappen.
+pub(crate) fn resolve_base(app_handle: &AppHandle, recording_dir: Option<&str>) -> Result<PathBuf, String> {
+    match recording_dir {
+        Some(p) if !p.is_empty() => Ok(PathBuf::from(p)),
+        _ => default_recording_dir(app_handle),
+    }
 }
 
 #[cfg(test)]
@@ -641,47 +703,62 @@ mod purge_tests {
     fn at(s: &str) -> chrono::NaiveDateTime {
         chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap()
     }
-    fn sess(name: &str, transcribed: bool) -> (String, bool) { (name.to_string(), transcribed) }
+    fn st(name: &str, transcribed: bool, has_transcript: bool, has_audio: bool) -> SessionState {
+        SessionState { name: name.to_string(), transcribed, has_transcript, has_audio }
+    }
+    const NOW: &str = "2026-12-21T12:00:00";
 
     #[test]
-    fn gamla_transkriberade_raderas_nya_sparas() {
-        let now = at("2026-12-21T12:00:00");
-        let s = [
-            sess("inspelning-20261201-090000", true),          // 20 dagar
-            sess("inspelning-20261220-090000-mote", true),     // 1 dag
-        ];
-        let (del, old) = purge_plan(&s, now, 7);
-        assert_eq!(del, vec!["inspelning-20261201-090000".to_string()]);
+    fn gammalt_ljud_raderas_men_texten_sparas() {
+        let s = [st("inspelning-20261201-090000", true, true, true), st("inspelning-20261220-090000", true, true, true)];
+        let (a, old) = purge_plan(&s, at(NOW), 7, 0);
+        assert_eq!(a, vec![("inspelning-20261201-090000".to_string(), PurgeAction::DeleteAudio)]);
         assert_eq!(old, 0);
     }
 
     #[test]
+    fn utan_ljud_kvar_gors_inget() {
+        let (a, _) = purge_plan(&[st("inspelning-20261201-090000", true, true, false)], at(NOW), 7, 0);
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn aldre_markor_utan_transkript_raderas_helt() {
+        let (a, _) = purge_plan(&[st("inspelning-20261201-090000", true, false, true)], at(NOW), 7, 0);
+        assert_eq!(a, vec![("inspelning-20261201-090000".to_string(), PurgeAction::DeleteAll)]);
+    }
+
+    #[test]
+    fn texten_raderas_efter_sin_egen_grans() {
+        let s = [st("inspelning-20260101-090000", true, true, false), st("inspelning-20261201-090000", true, true, false)];
+        let (a, _) = purge_plan(&s, at(NOW), 7, 90);
+        assert_eq!(a, vec![("inspelning-20260101-090000".to_string(), PurgeAction::DeleteAll)]);
+    }
+
+    #[test]
     fn otranskriberade_raderas_aldrig_men_raknas() {
-        let now = at("2026-12-21T12:00:00");
-        let (del, old) = purge_plan(&[sess("inspelning-20261101-090000", false)], now, 7);
-        assert!(del.is_empty());
+        let (a, old) = purge_plan(&[st("inspelning-20261101-090000", false, false, true)], at(NOW), 7, 30);
+        assert!(a.is_empty());
         assert_eq!(old, 1);
     }
 
     #[test]
     fn noll_dagar_betyder_aldrig() {
-        let now = at("2026-12-21T12:00:00");
-        let (del, old) = purge_plan(&[sess("inspelning-20200101-000000", true)], now, 0);
-        assert!(del.is_empty() && old == 0);
+        let (a, old) = purge_plan(&[st("inspelning-20200101-000000", true, true, true)], at(NOW), 0, 0);
+        assert!(a.is_empty() && old == 0);
     }
 
     #[test]
     fn otolkbara_namn_rors_inte() {
-        let now = at("2026-12-21T12:00:00");
-        let (del, old) = purge_plan(&[sess("inspelning-gammal", true), sess("recording-x", true)], now, 1);
-        assert!(del.is_empty() && old == 0);
+        let s = [st("inspelning-gammal", true, true, true), st("recording-x", true, false, true)];
+        let (a, old) = purge_plan(&s, at(NOW), 1, 1);
+        assert!(a.is_empty() && old == 0);
     }
 
     #[test]
     fn exakt_pa_gransen_raderas() {
-        let now = at("2026-12-21T09:00:00");
-        let (del, _) = purge_plan(&[sess("inspelning-20261214-090000", true)], now, 7);
-        assert_eq!(del.len(), 1);
+        let (a, _) = purge_plan(&[st("inspelning-20261214-120000", true, true, true)], at(NOW), 7, 0);
+        assert_eq!(a.len(), 1);
     }
 
     #[test]
@@ -699,7 +776,7 @@ mod purge_tests {
 
 /// Kontrollerar att `path` är en inspelningsmapp som ligger DIREKT i `base`.
 /// Skyddar mot att något annat än en inspelning raderas (t.ex. `..` eller en annan mapp).
-fn validate_recording_path(base: &Path, path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn validate_recording_path(base: &Path, path: &Path) -> Result<PathBuf, String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if !is_session_folder(name) || !path.is_dir() {
         return Err("Det här är ingen inspelningsmapp.".to_string());

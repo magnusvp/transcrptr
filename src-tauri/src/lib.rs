@@ -16,6 +16,7 @@ mod logging;
 mod models;
 mod pianissimo;
 mod session;
+mod library;
 mod types;
 mod updater;
 mod vocabulary;
@@ -421,7 +422,13 @@ pub fn run() {
             crashguard::take_crash_marker,
             crashguard::get_gpu_info,
             get_gpu_devices,
-            session::purge_recordings
+            session::purge_recordings,
+            library::library_list,
+            library::library_load,
+            library::library_save_transcript,
+            library::library_set_meta,
+            library::library_delete_audio,
+            library::library_import
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
