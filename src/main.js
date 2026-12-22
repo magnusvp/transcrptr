@@ -247,7 +247,12 @@ let retentionDays        = (() => {
   const v = parseInt(localStorage.getItem("retentionDays") ?? "7", 10);
   return [0, 1, 7, 30].includes(v) ? v : 7;
 })();
-let lastPurge            = null;  // senaste resultatet från purge_recordings  // get_gpu_devices: grafikkort, auto-index och modellförslag
+let lastPurge            = null;
+// Gallring av text: dagar innan hela inspelningen (även transkriptet) raderas. 0 = aldrig (standard).
+let textRetentionDays    = (() => {
+  const v = parseInt(localStorage.getItem("textRetentionDays") ?? "0", 10);
+  return [0, 30, 90, 365].includes(v) ? v : 0;
+})();  // senaste resultatet från purge_recordings  // get_gpu_devices: grafikkort, auto-index och modellförslag
 let audioContext = null;
 let analyzer = null;
 let micStream = null;
@@ -1275,13 +1280,14 @@ async function refreshRecordingsUsage() {
 async function runRetention() {
   if (!recordingDir || isRecording) return;
   try {
-    lastPurge = await invoke("purge_recordings", { recordingDir, days: retentionDays });
+    lastPurge = await invoke("purge_recordings", { recordingDir, days: retentionDays, textDays: textRetentionDays });
     if (lastPurge.deleted > 0) {
       logToFile(`gallring: raderade ${lastPurge.deleted} inspelningar (${Math.round(lastPurge.deletedBytes / 1048576)} MB)`);
     }
   } catch (e) {
     logToFile(`gallring: misslyckades: ${e}`);
   }
+  refreshLibrary();
 }
 
 const retentionSelect = document.getElementById("retention-select");
@@ -1292,13 +1298,32 @@ if (retentionSelect) {
     // Kortare tid kan radera inspelningar direkt: fråga först.
     if (days > 0 && (retentionDays === 0 || days < retentionDays)) {
       const ok = await showConfirm(
-        `Transkriberade inspelningar som är äldre än ${days} dag${days === 1 ? "" : "ar"} raderas nu och framöver. Inspelningar som inte har transkriberats sparas.`,
+        `Ljudet i transkriberade inspelningar som är äldre än ${days} dag${days === 1 ? "" : "ar"} raderas nu och framöver. Texten finns kvar. Inspelningar som inte har transkriberats sparas.`,
         "Radera ljud automatiskt", "Radera");
       if (!ok) { retentionSelect.value = String(retentionDays); return; }
     }
     retentionDays = days;
     localStorage.setItem("retentionDays", String(days));
     logToFile(`gallring: ${days === 0 ? "avstängd" : days + " dagar"}`);
+    await runRetention();
+    refreshRecordingsUsage();
+  });
+}
+
+const textRetentionSelect = document.getElementById("text-retention-select");
+if (textRetentionSelect) {
+  textRetentionSelect.value = String(textRetentionDays);
+  textRetentionSelect.addEventListener("change", async () => {
+    const days = parseInt(textRetentionSelect.value, 10);
+    if (days > 0 && (textRetentionDays === 0 || days < textRetentionDays)) {
+      const ok = await showConfirm(
+        `Inspelningar som är äldre än ${days} dagar raderas helt, även texten, nu och framöver.`,
+        "Radera text automatiskt", "Radera");
+      if (!ok) { textRetentionSelect.value = String(textRetentionDays); return; }
+    }
+    textRetentionDays = days;
+    localStorage.setItem("textRetentionDays", String(days));
+    logToFile(`gallring av text: ${days === 0 ? "avstängd" : days + " dagar"}`);
     await runRetention();
     refreshRecordingsUsage();
   });
@@ -1477,6 +1502,250 @@ function showConfirm(msg, title, okLabel, extraLabel) {
 
 // Tömmer transkriberingsfönstret: text, segment, spelare och knappar som hör till
 // förra transkriberingen. Inspelningen på disk rörs inte.
+// ─────────────────────────────────────────────────────────────────────────────
+// Bibliotek: sidolista med alla inspelningar. Transkriptet sparas i sessionsmappen
+// (transkript.json) efter transkribering och vid redigering; titel och grupp i meta.json.
+// ─────────────────────────────────────────────────────────────────────────────
+let libraryItems = [];
+let currentLibraryPath = null;   // sessionsmappen vars transkript visas, annars null
+let saveTranscriptTimer = null;
+
+function isSessionDir(dir) {
+  const name = (dir || "").split(/[/\\]/).pop() || "";
+  return name.startsWith("inspelning-") || name.startsWith("recording-");
+}
+
+function libraryStatus(it) {
+  if (it.recoverable) return "Avbruten";
+  if (!it.transcribed) return "Ej transkriberad";
+  if (!it.hasTranscript) return "Transkriberad, text ej sparad";
+  return it.audioPath ? "Text och ljud" : "Bara text";
+}
+
+function libraryWhen(it) {
+  const d = new Date(it.started);
+  return isNaN(d) ? "" : d.toLocaleString("sv-SE", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+async function refreshLibrary() {
+  try {
+    libraryItems = await invoke("library_list", { recordingDir: recordingDir || null });
+  } catch (e) {
+    logToFile(`bibliotek: kunde inte läsa listan: ${e}`);
+    libraryItems = [];
+  }
+  renderLibrary();
+  const dl = document.getElementById("library-groups");
+  if (dl) {
+    dl.replaceChildren();
+    for (const g of [...new Set(libraryItems.map(i => i.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, "sv"))) {
+      const o = document.createElement("option"); o.value = g; dl.appendChild(o);
+    }
+  }
+}
+
+function renderLibrary() {
+  const nav = document.getElementById("library-list");
+  if (!nav) return;
+  const q = (document.getElementById("library-filter")?.value || "").trim().toLowerCase();
+  const items = libraryItems.filter(i => !q || i.title.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
+  nav.replaceChildren();
+  if (items.length === 0) {
+    const p = document.createElement("p");
+    p.className = "hint px-2";
+    p.textContent = libraryItems.length ? "Inga inspelningar matchar." : "Inga inspelningar än. Tryck Spela in eller Öppna.";
+    nav.appendChild(p);
+    return;
+  }
+  const groups = new Map();
+  for (const it of items) {
+    if (!groups.has(it.group)) groups.set(it.group, []);
+    groups.get(it.group).push(it);
+  }
+  const names = [...groups.keys()].sort((a, b) => (a === "") - (b === "") || a.localeCompare(b, "sv"));
+  const showHeaders = names.length > 1 || names[0] !== "";
+  for (const g of names) {
+    const section = document.createElement("section");
+    section.className = "mb-3";
+    if (showHeaders) {
+      const h = document.createElement("h3");
+      h.className = "px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted";
+      h.textContent = g || "Utan grupp";
+      section.appendChild(h);
+    }
+    const ul = document.createElement("ul");
+    for (const it of groups.get(g)) {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      const active = it.path === currentLibraryPath;
+      b.className = `w-full text-left px-2 py-1.5 rounded-md hover:bg-control flex flex-col ${active ? "bg-control" : ""}`;
+      if (active) b.setAttribute("aria-current", "true");
+      const t = document.createElement("span");
+      t.className = "text-sm font-medium truncate";
+      t.textContent = it.title || libraryWhen(it) || "Inspelning";
+      const d = document.createElement("span");
+      d.className = `text-xs ${it.recoverable || !it.transcribed ? "text-warn" : "text-muted"}`;
+      d.textContent = [it.title ? libraryWhen(it) : "", libraryStatus(it)].filter(Boolean).join(" · ");
+      b.append(t, d);
+      b.addEventListener("click", () => openLibraryItem(it));
+      li.appendChild(b);
+      ul.appendChild(li);
+    }
+    section.appendChild(ul);
+    nav.appendChild(section);
+  }
+}
+
+function showLibraryDetail(it) {
+  const bar = document.getElementById("library-detail");
+  if (!bar || !it) return;
+  document.getElementById("library-title").value = it.title || "";
+  document.getElementById("library-group").value = it.group || "";
+  document.getElementById("library-status").textContent = libraryStatus(it);
+  document.getElementById("library-delete-audio")?.classList.toggle("hidden", !(it.audioPath && it.hasTranscript));
+  bar.classList.remove("hidden");
+}
+
+function hideLibraryDetail() {
+  document.getElementById("library-detail")?.classList.add("hidden");
+}
+
+function currentLibraryItem() {
+  return libraryItems.find(i => i.path === currentLibraryPath) || null;
+}
+
+async function openLibraryItem(it) {
+  if (isRecording || appBusy()) return;
+  if (it.recoverable) return importSessionFolder(it.path, true);
+  if (!it.hasTranscript) {
+    // Inte transkriberad (eller från före biblioteket): samma flöde som efter en inspelning.
+    if (it.audioPath) return importSessionFolder(it.path, false);
+    return;
+  }
+  let entry;
+  try {
+    entry = await invoke("library_load", { recordingDir: recordingDir || null, path: it.path });
+  } catch (e) {
+    await message(`Kunde inte öppna inspelningen: ${e}`, { title: "Fel", kind: "error" });
+    return;
+  }
+  clearTranscriptView();
+  const t = entry.transcript || {};
+  transcriptSegments = (t.segments || []).map(s => ({ ...s, tokens: s.tokens || [] }));
+  speakerNames = t.speakerNames || {};
+  outputText.value = buildPlainText();
+  if (transcriptSegments.length > 0) {
+    renderSegmentEditor();
+    showSegmentView();
+    const btnSeg = document.getElementById("btn-segment-toggle");
+    if (btnSeg) { btnSeg.classList.remove("hidden"); btnSeg.style.display = "inline-flex"; }
+  }
+  if (entry.item.audioPath) {
+    lastTranscribedPath = entry.item.audioPath;
+    await setupPlayerFromPath(entry.item.audioPath);
+    btnRedo.classList.remove("hidden");
+    btnRedo.style.display = "inline-flex";
+  }
+  currentLibraryPath = it.path;
+  showLibraryDetail(entry.item);
+  renderLibrary();
+  announce(`${it.title || "Inspelningen"} är öppnad.`);
+}
+
+function transcriptPayload() {
+  return {
+    version: 1,
+    savedAt: new Date().toISOString(),
+    speakerNames,
+    segments: transcriptSegments.map(s => ({
+      startMs: s.startMs, endMs: s.endMs, text: s.text,
+      speakerId: s.speakerId ?? null, tokens: s.tokens || [],
+    })),
+  };
+}
+
+async function saveTranscriptNow() {
+  clearTimeout(saveTranscriptTimer);
+  if (!currentLibraryPath || transcriptSegments.length === 0) return;
+  try {
+    await invoke("library_save_transcript", {
+      recordingDir: recordingDir || null, path: currentLibraryPath, transcript: transcriptPayload(),
+    });
+  } catch (e) {
+    logToFile(`bibliotek: kunde inte spara transkriptet: ${e}`);
+  }
+}
+
+// Redigeringar sparas en stund efter sista ändringen.
+function saveTranscriptSoon() {
+  clearTimeout(saveTranscriptTimer);
+  saveTranscriptTimer = setTimeout(saveTranscriptNow, 1500);
+}
+
+async function setLibraryMeta(fields) {
+  if (!currentLibraryPath) return;
+  try {
+    await invoke("library_set_meta", { recordingDir: recordingDir || null, path: currentLibraryPath, ...fields });
+    await refreshLibrary();
+  } catch (e) {
+    logToFile(`bibliotek: kunde inte spara titel/grupp: ${e}`);
+  }
+}
+
+(function wireLibrary() {
+  document.getElementById("btn-library-refresh")?.addEventListener("click", refreshLibrary);
+  document.getElementById("library-filter")?.addEventListener("input", renderLibrary);
+  const title = document.getElementById("library-title");
+  const group = document.getElementById("library-group");
+  for (const [el, key] of [[title, "title"], [group, "group"]]) {
+    if (!el) continue;
+    el.addEventListener("change", () => setLibraryMeta({ [key]: el.value }));
+    el.addEventListener("keydown", e => { if (e.key === "Enter") el.blur(); });
+  }
+  document.getElementById("library-open-folder")?.addEventListener("click", async () => {
+    if (!currentLibraryPath) return;
+    try { await invoke("open_session_folder", { path: currentLibraryPath }); } catch (e) { logToFile(`open_session_folder: ${e}`); }
+  });
+  document.getElementById("library-delete-audio")?.addEventListener("click", async () => {
+    const it = currentLibraryItem();
+    if (!it) return;
+    const ok = await showConfirm(
+      "Ljudet raderas permanent. Texten finns kvar i listan, men du kan inte lyssna eller transkribera om.",
+      "Radera ljud", "Radera ljud");
+    if (!ok) return;
+    try {
+      await saveTranscriptNow();
+      teardownPlayer();
+      await invoke("library_delete_audio", { recordingDir: recordingDir || null, path: it.path });
+      btnRedo.classList.add("hidden");
+      lastTranscribedPath = null;
+      await refreshLibrary();
+      showLibraryDetail(currentLibraryItem());
+      announce("Ljudet är raderat. Texten finns kvar.");
+    } catch (e) {
+      await message(`Kunde inte radera ljudet: ${e}`, { title: "Fel", kind: "error" });
+    }
+  });
+  document.getElementById("library-delete")?.addEventListener("click", async () => {
+    const it = currentLibraryItem();
+    if (!it) return;
+    const ok = await showConfirm(
+      `”${it.title || libraryWhen(it)}” raderas helt, både ljud och text. Det går inte att ångra.`,
+      "Radera inspelning", "Radera");
+    if (!ok) return;
+    try {
+      teardownPlayer();
+      await invoke("delete_recording", { recordingDir: recordingDir || null, path: it.path });
+      clearTranscriptView();
+      await refreshLibrary();
+      announce("Inspelningen är raderad.");
+    } catch (e) {
+      await message(`Kunde inte radera inspelningen: ${e}`, { title: "Fel", kind: "error" });
+    }
+  });
+})();
+
 function clearTranscriptView() {
   if (pendingRecording) {
     pendingRecording = null;
@@ -1494,6 +1763,9 @@ function clearTranscriptView() {
   document.getElementById("btn-segment-toggle")?.classList.add("hidden");
   wasapiRecordingReady = false;
   lastTranscribedPath = null;
+  currentLibraryPath = null;
+  hideLibraryDetail();
+  renderLibrary();
 }
 
 btnClear?.addEventListener("click", async () => {
@@ -1840,6 +2112,7 @@ async function stopSession() {
       let sessionDir = "";
       try { sessionDir = sessionDirFromRecordingPath(await invoke("get_recording_path")); } catch (_) {}
       showPostRecordingActions(sessionDir);
+      refreshLibrary(); // den nya inspelningen syns direkt i listan
     } catch (err) {
       console.error("WASAPI stop error:", err);
       wasapiRecordingReady = false;
@@ -1900,7 +2173,7 @@ async function showImportChoice() {
       t.textContent = formatRecordingTitle(rec);
       const d = document.createElement("span");
       d.className = "choice-desc";
-      d.textContent = formatSize(rec.sizeBytes);
+      d.textContent = `${formatSize(rec.sizeBytes)} · ${rec.transcribed ? "Transkriberad" : "Ej transkriberad"}`;
       if (rec.recoverable) {
         const w = document.createElement("span");
         w.className = "text-warn font-semibold";
@@ -1968,7 +2241,19 @@ btnFile.addEventListener("click", async () => {
       const selected = await invoke("pick_audio_file");
       if (selected) {
         disableControls();
-        await processAudioFile(selected);
+        // Kopiera in filen i biblioteket, så att text och ljud hamnar i listan och gallras.
+        let target = selected;
+        try {
+          loadingText.innerText = "Kopierar filen till inspelningarna...";
+          loadingOverlay.classList.remove("hidden");
+          target = await invoke("library_import", { recordingDir: recordingDir || null, srcPath: selected });
+          refreshLibrary();
+        } catch (e) {
+          logToFile(`bibliotek: import misslyckades, transkriberar originalet: ${e}`);
+        } finally {
+          loadingOverlay.classList.add("hidden");
+        }
+        await processAudioFile(target);
       }
       return;
     }
@@ -2058,6 +2343,7 @@ function buildSpeakerHeader(id) {
       if (save) {
         const v = input.value.trim();
         if (v) speakerNames[id] = v; else delete speakerNames[id];
+        saveTranscriptSoon();
         document.querySelectorAll(`.segment-spk[data-speaker="${id}"] .spk-tag`)
           .forEach(t => { t.textContent = speakerLabel(id); t.setAttribute("aria-label", `${speakerLabel(id)}. Byt namn på talaren`); });
         outputText.value = buildPlainText();
@@ -2166,6 +2452,7 @@ function buildSegmentRow(seg, idx) {
     transcriptSegments[idx].tokens = [];
     outputText.value = buildPlainText();
     autoGrow();
+    saveTranscriptSoon();
   });
   let textAtFocus = "";
   ta.addEventListener("focus", () => { textAtFocus = transcriptSegments[idx].text; });
@@ -2471,6 +2758,8 @@ async function processAudioFile(filePath) {
     outputText.value = "";
     transcriptSegments = [];
     speakerNames = {};
+    currentLibraryPath = null;
+    hideLibraryDetail();
     speakerNotice = null;
     pendingVocabChanges = [];
     hideNotice();
@@ -2525,6 +2814,14 @@ async function processAudioFile(filePath) {
       if (btnSeg) { btnSeg.classList.remove("hidden"); btnSeg.style.display = "inline-flex"; }
       // v1.5.3: aktivera synkad spelare som streamar filen direkt från disk
       await setupPlayerFromPath(filePath);
+      // Bibliotek: spara transkriptet i sessionsmappen och visa posten som vald.
+      const sd = sessionDirFromRecordingPath(filePath);
+      if (isSessionDir(sd)) {
+        currentLibraryPath = sd;
+        await saveTranscriptNow();
+        await refreshLibrary();
+        showLibraryDetail(currentLibraryItem());
+      }
     }
   } catch (err) {
     console.error("transcribe_file error:", err);
@@ -2540,6 +2837,7 @@ async function processAudioFile(filePath) {
     if (btnCancelTranscription) btnCancelTranscription.classList.add("hidden");
     loadingOverlay.classList.add("hidden");
     enableControls();
+    refreshLibrary();
   }
 }
 
@@ -2707,6 +3005,7 @@ async function applySessionName() {
       pendingRecording.filePath = newPath;
     }
     logToFile(`applySessionName: sessionen sparad som "${name}"`);
+    refreshLibrary();
   } catch (e) {
     // Omdöpning är en bekvämlighet — misslyckas den ska flödet ändå fortsätta utan
     // att stoppa användaren med en dialog. Inspelningen finns kvar oavsett; felet
@@ -3329,6 +3628,7 @@ async function applyVocabularyToTranscript(quiet) {
     });
     renderSegmentEditor();
     outputText.value = buildPlainText();
+    saveTranscriptSoon();
   } else {
     outputText.value = res.texts[0];
   }

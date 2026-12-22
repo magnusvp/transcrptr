@@ -82,7 +82,21 @@
   </section>
 
   <!-- Transkriptet -->
-  <main id="main-content" tabindex="-1" class="flex-1 flex flex-col px-5 pt-4 pb-4 overflow-hidden min-h-[26rem] outline-none">
+  <div class="flex-1 flex min-h-0">
+  <!-- Bibliotek: alla inspelningar, grupperade -->
+  <aside id="library" class="hidden md:flex w-72 shrink-0 flex-col bg-sheet border-r border-line overflow-hidden" aria-label="Inspelningar">
+    <div class="px-4 pt-4 pb-2 flex items-center justify-between gap-2">
+      <h2 class="text-[15px] font-semibold">Inspelningar</h2>
+      <button id="btn-library-refresh" class="btn btn-ghost btn-sm btn-icon-only" aria-label="Uppdatera listan" title="Uppdatera listan">
+        <span class="material-symbols-outlined">refresh</span>
+      </button>
+    </div>
+    <div class="px-4 pb-2">
+      <input id="library-filter" type="search" placeholder="Filtrera på titel eller grupp" aria-label="Filtrera inspelningar" class="field w-full" />
+    </div>
+    <nav id="library-list" class="flex-1 overflow-y-auto px-2 pb-4" aria-label="Inspelningslista"></nav>
+  </aside>
+  <main id="main-content" tabindex="-1" class="flex-1 min-w-0 flex flex-col px-5 pt-4 pb-4 overflow-hidden min-h-[26rem] outline-none">
     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-3">
       <h2 class="text-[15px] font-semibold">Transkribering</h2>
       <div class="flex flex-wrap items-center gap-1">
@@ -103,7 +117,7 @@
           <span>Gör om</span>
         </button>
         <span class="w-px h-5 bg-line mx-1" aria-hidden="true"></span>
-        <button id="btn-clear" class="btn btn-ghost btn-sm" title="Töm fönstret. Inspelningen finns kvar under Senaste inspelningar.">
+        <button id="btn-clear" class="btn btn-ghost btn-sm" title="Töm fönstret. Inspelningen finns kvar i listan Inspelningar.">
           <span class="material-symbols-outlined">close</span>
           <span>Rensa</span>
         </button>
@@ -120,6 +134,23 @@
           <span>Spara ljud</span>
         </button>
       </div>
+    </div>
+
+    <!-- Vald inspelning i biblioteket: titel, grupp, mapp och radering -->
+    <div id="library-detail" class="hidden mb-3 flex flex-wrap items-center gap-2 text-sm">
+      <input id="library-title" type="text" maxlength="120" class="field flex-1 min-w-[10rem]" placeholder="Titel" aria-label="Titel på inspelningen" />
+      <input id="library-group" type="text" maxlength="60" class="field w-40" placeholder="Grupp" list="library-groups" aria-label="Grupp" />
+      <datalist id="library-groups"></datalist>
+      <span id="library-status" class="text-muted text-xs"></span>
+      <button id="library-open-folder" class="btn btn-ghost btn-sm" title="Öppna inspelningens mapp i Utforskaren">
+        <span class="material-symbols-outlined">folder_open</span><span>Mapp</span>
+      </button>
+      <button id="library-delete-audio" class="hidden btn btn-ghost btn-sm" title="Radera ljudet men behåll texten">
+        <span class="material-symbols-outlined">music_off</span><span>Radera ljud</span>
+      </button>
+      <button id="library-delete" class="btn btn-ghost btn-sm btn-danger" title="Radera inspelningen helt: ljud och text">
+        <span class="material-symbols-outlined">delete</span><span>Radera</span>
+      </button>
     </div>
 
     <!-- Meddelanden: ordlistan rättade ord, förslag om att lägga till ord -->
@@ -217,6 +248,7 @@
 
     </div>
   </main>
+  </div>
 
   <!-- Hidden audio element for playback -->
   <audio id="audio-player" preload="metadata" style="display:none"></audio>
@@ -319,12 +351,23 @@
 
           <div class="mt-4 flex flex-col gap-1">
             <label for="retention-select" class="text-sm font-semibold">Radera ljud automatiskt</label>
-            <p class="hint">Inspelningar som har transkriberats raderas efter vald tid. Inspelningar som inte har transkriberats raderas aldrig automatiskt. Sparade textfiler påverkas inte, så spara texten om du vill behålla den.</p>
+            <p class="hint">Ljudet i inspelningar som har transkriberats raderas efter vald tid; texten finns kvar i listan Inspelningar. Inspelningar som inte har transkriberats raderas aldrig automatiskt.</p>
             <select id="retention-select" class="field">
               <option value="0">Aldrig</option>
               <option value="1">Efter 1 dag</option>
               <option value="7">Efter 7 dagar</option>
               <option value="30">Efter 30 dagar</option>
+            </select>
+          </div>
+
+          <div class="mt-4 flex flex-col gap-1">
+            <label for="text-retention-select" class="text-sm font-semibold">Radera text automatiskt</label>
+            <p class="hint">Hela inspelningen, även transkriptet, raderas efter vald tid. Texten är lika känslig som ljudet.</p>
+            <select id="text-retention-select" class="field">
+              <option value="0">Aldrig</option>
+              <option value="30">Efter 30 dagar</option>
+              <option value="90">Efter 90 dagar</option>
+              <option value="365">Efter 1 år</option>
             </select>
           </div>
 
