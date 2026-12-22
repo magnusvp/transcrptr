@@ -73,7 +73,9 @@
   src: url('./fonts/plex-mono-400.woff2') format('woff2');
 }
 
-/* Ikoner: Material Symbols Outlined, tunn (wght 300, ofylld), bara de glyfer som används. */
+/* Ikoner: Material Symbols Outlined, tunn (wght 300, ofylld), bara de glyfer som används.
+   OBS: fonten är ett utdrag. En ikon som inte finns i icons.woff2 visas som sitt namn i versaler
+   (t.ex. "MUSIC_OFF"). Kontrollera med fontTools innan en ny ikon används. */
 @font-face {
   font-family: 'Material Symbols Outlined';
   font-style: normal;
