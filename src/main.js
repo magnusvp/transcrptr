@@ -1278,7 +1278,7 @@ async function refreshRecordingsUsage() {
 
 // ── Gallring ────────────────────────────────────────────────────────────────
 async function runRetention() {
-  if (!recordingDir || isRecording) return;
+  if (!recordingDir || isRecording) { refreshLibrary(); return; }
   try {
     lastPurge = await invoke("purge_recordings", { recordingDir, days: retentionDays, textDays: textRetentionDays });
     if (lastPurge.deleted > 0) {
@@ -1579,7 +1579,7 @@ function renderLibrary() {
       const b = document.createElement("button");
       b.type = "button";
       const active = it.path === currentLibraryPath;
-      b.className = `w-full text-left px-2 py-1.5 rounded-md hover:bg-control flex flex-col ${active ? "bg-control" : ""}`;
+      b.className = `w-full text-left px-2 py-1.5 rounded-md hover:bg-tone flex flex-col ${active ? "bg-tone" : ""}`;
       if (active) b.setAttribute("aria-current", "true");
       const t = document.createElement("span");
       t.className = "text-sm font-medium truncate";
@@ -1694,6 +1694,21 @@ async function setLibraryMeta(fields) {
 }
 
 (function wireLibrary() {
+  // Visa/dölj sidolistan; valet sparas. Dold som standard i smala fönster.
+  const aside = document.getElementById("library");
+  const toggle = document.getElementById("btn-library-toggle");
+  const saved = localStorage.getItem("libraryVisible");
+  const setVisible = (v) => {
+    aside?.classList.toggle("hidden", !v);
+    aside?.classList.toggle("flex", v);
+    toggle?.setAttribute("aria-expanded", String(v));
+  };
+  setVisible(saved === null ? window.innerWidth >= 700 : saved === "true");
+  toggle?.addEventListener("click", () => {
+    const v = aside?.classList.contains("hidden");
+    setVisible(v);
+    localStorage.setItem("libraryVisible", String(v));
+  });
   document.getElementById("btn-library-refresh")?.addEventListener("click", refreshLibrary);
   document.getElementById("library-filter")?.addEventListener("input", renderLibrary);
   const title = document.getElementById("library-title");
